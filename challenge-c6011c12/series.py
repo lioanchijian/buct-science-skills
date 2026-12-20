@@ -225,6 +225,15 @@ def mount(slot,box,path,code,protect=()):
     slot.append(icon)
 def frozen(tree,slots,styles,terms):
     tree=copy.deepcopy(tree)
+    parents={child:parent for parent in tree.iter() for child in parent}
+    for e in list(tree.iter()):
+        i=e.get('id')
+        if i in slots:
+            parent=parents.get(e)
+            if parent is not None:
+                at=list(parent).index(e)
+                parent.remove(e)
+                parent.insert(at,ET.Element(tag('g'),{'id':i}))
     for e in tree.iter():
         i=e.get('id')
         if i in terms: e.text=None
@@ -279,6 +288,21 @@ def locate(primary,rel,alternates=()):
             return p.resolve()
     raise ValueError('missing file '+str(rel))
 
+CLOSED_SHAPES={'path','rect','circle','ellipse','polygon','polyline','line'}
+
+def as_group(slot):
+    """A closed shape used as a stage node becomes an editable group with the same id/transform."""
+    if slot.tag==tag('g'):
+        return slot
+    require(slot.tag.split('}')[-1] in CLOSED_SHAPES and slot.tag.startswith('{'+NS+'}'),
+            'use an isolated g or closed shape as the replaceable art slot')
+    require(not list(slot),'shape slot must not contain children')
+    keep={k:v for k,v in slot.attrib.items() if k in ('id','transform','class')}
+    slot.tag=tag('g')
+    slot.attrib.clear()
+    slot.attrib.update(keep)
+    return slot
+
 def name(n):
     require(n and re.fullmatch(r'[\w.-]+',n) and n not in ['.','..'],'unsafe name '+str(n))
     return n
@@ -332,6 +356,7 @@ def build(planfile,out):
                 key=kit['mapping'][c['stage']]
                 require(key==fig['expected'][i],'stage/asset mismatch '+i)
                 require(i in index,'missing slot '+i)
+                as_group(index[i])
                 visible_slot(index[i],parents)
                 page_rect=canvas_box(index[i],parents,root,c['box'])
                 prefix='m%d_'%j

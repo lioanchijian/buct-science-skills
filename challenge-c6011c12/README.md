@@ -36,7 +36,7 @@ Python 3.8+。SVG 装配只用标准库。配置 png_width 时需已安装 Inksc
 }
 ```
 
-- source、kit 相对计划，file 相对 kit（也支持只写文件名并在计划目录查找同名素材）。name 不带后缀。expected 必须来自案例，键为原稿 g 的唯一 ID，值为指定母件键。box 是槽位自身坐标系的 x、y、宽、高。每个槽只放图标，不放连线、其他槽或文字。保留外层 transform。图标不得带 text。roles 是元素 ID 到样式角色的绑定，不会删除非目标 CSS。labels 是可选的文档顺序全部文字数组，保留 tspan 的实际内容与空白。源图及母件均支持 sha256 预期值。
+- source、kit 相对计划，file 相对 kit（也支持只写文件名并在计划目录查找同名素材）。name 不带后缀。expected 必须来自案例，键为原稿 g 的唯一 ID，值为指定母件键。box 是槽位自身坐标系的 x、y、宽、高。每个槽只放图标，不放连线、其他槽或文字。槽可为 `<g>`，也可为不带子节点的闭合图元（path、rect、circle、ellipse、polygon、polyline、line）：后者会在原位转成同 id、同 transform 的 `<g>` 再装配，原几何被母件替换。保留外层 transform。图标不得带 text。roles 是元素 ID 到样式角色的绑定，不会删除非目标 CSS。labels 是可选的文档顺序全部文字数组，保留 tspan 的实际内容与空白。源图及母件均支持 sha256 预期值。
 - 源图 `<style>` 中声明的画笔属性会被冻结为母件元素的带 `!important` 内联声明，模板样式表无法把换入的图标重新染色；母件内的 `<use>`/`<symbol>` 与渐变引用按实例前缀重写。source、kit 找不到时会在另一方目录查找同一相对路径。
 - 结果含每图的 SVG、可选 PNG、含母件摘要及相对路径的 kit.json、assets 目录和逐图 audit.json。保留原始素材 ID、来源、允许修改范围等自定义元数据可直接写进 kit。增补计划把 kit 指向上次生成的 kit.json，输出到新目录，确认后再交付。图片中的硬编码颜色和文字不能靠父组继承修改。
 - 交付时先按实际输出契约写 draft.json，然后运行下行，替换最后几项为全部真实相对文件名。该辅助程序只核对 case_id、常见顶层必填键和文件非空；若 contract 本身是对象型 JSON Schema 且本机有 jsonschema，会再作完整模式验证。其他结构需按案例单独验证。

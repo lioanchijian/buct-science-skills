@@ -67,6 +67,18 @@ def example(root,fonts):
         else: raise AssertionError('invisible SVG label accepted')
         (root/'before.svg').write_text(original,encoding="utf8")
         print("PASS rendered text and same-color rejection")
+    (root/'nested.svg').write_text(f'<svg xmlns="{NS}" viewBox="0 0 780 180"><g id="layer1"><text id="a">TEMP</text><text id="b">OD</text><text id="del">obsolete</text></g></svg>',encoding='utf8')
+    p['source']='nested.svg'
+    save()
+    nested=run(root/'plan.json',root/'svgnested')
+    assert nested['versions']['dual']['labels'][0]['lines']
+    edited=ET.parse(root/'svgnested/dual.svg').getroot()
+    assert edited.find('.//*[@id="layer1"]/*[@id="a"]') is not None
+    (root/'nested.svg').write_text(f'<svg xmlns="{NS}" viewBox="0 0 780 180"><g id="layer1" transform="translate(4,0)"><text id="a">TEMP</text><text id="b">OD</text><text id="del">obsolete</text></g></svg>',encoding='utf8')
+    try: run(root/'plan.json',root/'svgnested-bad')
+    except ValueError as exc: assert 'transform' in str(exc)
+    else: raise AssertionError('transformed ancestor accepted')
+    print('PASS nested plain-group text targets accepted and transformed ancestors rejected')
     p['protect'].append([0,0,340,178])
     try: solve(p,FontSet(p['fonts']),['en'])
     except ValueError as e: assert 'cannot fit' in str(e)

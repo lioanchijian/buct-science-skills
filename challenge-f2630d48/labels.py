@@ -212,15 +212,17 @@ def visible_svg(root,labels,w,h):
         raw=cairosvg.svg2png(bytestring=ET.tostring(tree),output_width=dims[0],output_height=dims[1])
         with Image.open(io.BytesIO(raw)) as im: return im.convert('RGBA')
     actual=render(root)
-    elements={e.get("id"):e for e in root if e.get("id")}
+    parents={child:parent for parent in root.iter() for child in parent}
+    elements={e.get("id"):e for e in root.iter() if e.get("id")}
     for label in labels:
         if label['deleted']: continue
         key=label["id"]
         node=elements[key]
-        at=list(root).index(node)
-        root.remove(node)
+        par=parents[node]
+        at=list(par).index(node)
+        par.remove(node)
         try: delta=ImageChops.difference(actual,render(root))
-        finally: root.insert(at,node)
+        finally: par.insert(at,node)
         channels=delta.split()
         changed=channels[0]
         for band in channels[1:]: changed=ImageChops.lighter(changed,band)
@@ -273,11 +275,21 @@ def run(planfile,folder):
             require(root.tag==tag('svg') and list(map(float,root.get('viewBox','').replace(',',' ').split()))==[0,0,w,h],'need viewBox="0 0 W H"')
             before=structural(root,ids)
             targets={}
-            for par in root.iter():
-                for el in list(par):
-                    if el.get('id') in ids:
-                        require(par is root and el.tag==tag('text') and not el.get('transform') and el.get('id') not in targets,'target must be unique root text with no transform')
-                        targets[el.get('id')]=el
+            parents={child:parent for parent in root.iter() for child in parent}
+            for el in root.iter():
+                if el.get('id') not in ids: continue
+                require(el.get('id') not in targets,'duplicate target id '+el.get('id'))
+                require(el.tag==tag('text') and not el.get('transform') and 'transform' not in (el.get('style') or '').lower(),
+                        'target must be text with no transform')
+                chain=parents.get(el)
+                while chain is not None and chain is not root:
+                    require(chain.tag==tag('g'),'target must sit in the root or plain g groups')
+                    require(not chain.get('transform') and 'transform' not in (chain.get('style') or '').lower(),
+                            'flatten ancestor transforms before editing '+el.get('id'))
+                    for key in ('mask','clip-path','filter'):
+                        require(chain.get(key) in (None,'none'),'flatten ancestor '+key+' before editing '+el.get('id'))
+                    chain=parents.get(chain)
+                targets[el.get('id')]=el
         else:
             orig,img,changed=clear(p,base,src)
             draw=ImageDraw.Draw(img)
@@ -322,7 +334,7 @@ def run(planfile,folder):
             static_source(check)
             result['visibility']=visible_svg(check,result['labels'],w,h)
             for label in result['labels']:
-                el=next(e for e in check if e.get('id')==label['id'])
+                el=next(e for e in check.iter() if e.get('id')==label['id'])
                 require(''.join(el.itertext())==''.join(label['drawn'].values()).replace('\n',''),'SVG readback')
         else:
             file=out/(stem+'.png')

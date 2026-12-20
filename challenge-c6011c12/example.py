@@ -90,7 +90,18 @@ def demo(out,png=True):
     save(out/'fallback.json',fb)
     built=build(out/'fallback.json',out/'fallback')
     assert built[0]['instances'][0]['asset']=='A' and (out/'fallback/assets/A.svg').is_file()
+    # A closed path node can serve as a stage slot; its id and transform survive as a group.
+    write('pathsrc.svg', f'<svg xmlns="{NS}" width="60" height="40" viewBox="0 0 60 40"><rect width="60" height="40" fill="white"/><path id="s1" transform="translate(10,10)" d="M0 0 h20 v20 h-20 z" fill="#ff0000"/></svg>')
+    pkit=dict(kit); pkit['assets']={'A':{'file':'plain.svg'}}
+    save(out/'pathkit.json',pkit)
+    save(out/'pathplan.json',{'kit':'pathkit.json','figures':[{'name':'pathpanel','source':'pathsrc.svg',
+        'expected':{'s1':'A'},'instances':{'s1':{'stage':'before','box':[0,0,20,20]}},'roles':{},'png_width':120}]})
+    pb=build(out/'pathplan.json',out/'pathout')
+    assert pb[0]['instances'][0]['canvas_bounds']==[10.0,10.0,30.0,30.0], pb[0]['instances'][0]['canvas_bounds']
+    slot=ET.parse(out/'pathout/pathpanel.svg').find('.//*[@id="s1"]')
+    assert slot.tag==tag('g') and slot.get('transform')=='translate(10,10)' and len(slot)==1
     print('PASS transform order and out-of-canvas rejection')
     print('PASS paint isolation, local clip reference, opacity rejection, stylesheet paint shield')
+    print('PASS closed path slot converted to group with id and transform retained')
     print('2 figures, 4 placements, incremental SVG identical, swapped stage rejected, PNG:',png)
 if __name__=='__main__': demo(sys.argv[1],'--svg-only' not in sys.argv)
