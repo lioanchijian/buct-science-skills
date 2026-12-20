@@ -9,7 +9,7 @@ with tempfile.TemporaryDirectory() as t:
     def run(name, src=root / "cells.csv", ok=True):
         out = folder / name
         p = subprocess.run(
-            [sys.executable, str(root / "audit.py"), str(src), str(root / "rules.json"), str(out)],
+            [sys.executable, "-B", str(root / "audit.py"), str(src), str(root / "rules.json"), str(out)],
             capture_output=True,
         )
         assert (p.returncode == 0) == ok, p.stderr
@@ -148,3 +148,76 @@ with tempfile.TemporaryDirectory() as t:
     )
     assert json.loads((long / "lineage.jsonl").read_text(encoding="utf8").splitlines()[2])["null"]
     print("PASS: JSON long records, affine offset, open bound, all-missing column, null lineage")
+
+    # Regressions found by the blind supplementary-table fixtures: letter footnotes
+    # must not eat unit letters, known codes keep unit repair, numeric sentinels
+    # recognise grouped and power-of-ten spellings.
+    cells = folder / "r.csv"
+    rules = folder / "r.json"
+    cfg2 = {
+        "metrics": {
+            "p": {
+                "target": "kPa",
+                "units": {"kPa": ["1", "0"], "kPag": ["1", "101.325"]},
+                "min": "0",
+                "max": "500",
+                "repair": {
+                    "ref": "t",
+                    "footnotes": ["g", "†"],
+                    "embedded_units": ["kPa", "kPag"],
+                    "allow_embedded_only": True,
+                },
+            },
+            "salt": {
+                "target": "mg/L",
+                "units": {"mg/L": [1, 0], "μg/L": ["0.001", "0"]},
+                "min": "0",
+                "max": "20",
+                "decimal": ",",
+                "numeric_codes": True,
+                "codes": {"9\u202f999": "sentinel", "ND": "nondetect"},
+                "repair": {
+                    "ref": "t",
+                    "group": "\u202f",
+                    "powers": True,
+                    "value_recode": ["latin1", "utf-8"],
+                    "unit_recode": ["latin1", "utf-8"],
+                },
+            },
+        }
+    }
+    rules.write_text(json.dumps(cfg2, ensure_ascii=False), encoding="utf8")
+    bad_unit = "μg/L".encode("utf8").decode("latin1")
+    rows = [
+        ("1", "A", "p", "100 kPag", ""),
+        ("2", "B", "p", "90g", "kPa"),
+        ("3", "C", "p", "100 kPag", "kPa"),
+        ("4", "D", "p", "<3 kPag", ""),
+        ("5", "E", "salt", "9999,0", "μg/L"),
+        ("6", "F", "salt", "9,999×10³", "μg/L"),
+        ("7", "G", "salt", "<9999,0", "μg/L"),
+        ("8", "H", "salt", "ND", bad_unit),
+    ]
+    with cells.open("w", encoding="utf8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["source", "key", "metric", "value", "unit"])
+        w.writerows(rows)
+    out2 = folder / "regress-3"
+    p = subprocess.run(
+        [sys.executable, "-B", str(root / "audit.py"), str(cells), str(rules), str(out2)],
+        capture_output=True,
+    )
+    assert p.returncode == 0, p.stderr
+    call("verify.py", out2)
+    got = {r["source"]: r for r in load(out2 / "ledger.csv")}
+    assert got["1"]["clean"] == "201.325", got["1"]
+    assert got["2"]["clean"] == "90", got["2"]
+    assert (got["3"]["action"], got["3"]["qc"]) == ("hold", "unit_conflict"), got["3"]
+    assert (got["4"]["action"], got["4"]["qc"], got["4"]["limit_op"], got["4"]["limit_value"]) == (
+        "hold", "censored", "<", "104.325"), got["4"]
+    assert (got["5"]["action"], got["5"]["qc"]) == ("hold", "sentinel"), got["5"]
+    assert (got["6"]["action"], got["6"]["qc"]) == ("hold", "sentinel"), got["6"]
+    assert (got["7"]["action"], got["7"]["qc"]) == ("hold", "censored|invalid_limit"), got["7"]
+    assert (got["8"]["action"], got["8"]["qc"], got["8"]["parsed_unit"]) == ("hold", "nondetect", "μg/L"), got["8"]
+    assert [s["op"] for s in json.loads(got["8"]["repairs"])] == ["recode"]
+    print("PASS: letter footnote vs unit, ND keeps unit repair, grouped/power numeric sentinel")

@@ -1,12 +1,15 @@
-"""Cell-level audit engine 2.0. Python 3.9+, standard library."""
+"""Cell-level audit engine 2.2. Python 3.9+, standard library."""
 import csv, json, sys, re, hashlib, unicodedata, shutil
 from pathlib import Path
-from decimal import Decimal as D, getcontext, Inexact, InvalidOperation
+from decimal import Decimal as D, localcontext, Inexact, InvalidOperation
 from collections import Counter, defaultdict
-from storage import check_rule,repair,relations
+from storage import check_rule,repair,relations,code_spelling
 
-getcontext().prec = 100
-getcontext().traps[Inexact] = True
+def convert(v, scale, offset):
+    with localcontext() as ctx:
+        ctx.prec = 100
+        ctx.traps[Inexact] = True
+        return v * scale + offset
 
 
 def digest(p):
@@ -37,34 +40,64 @@ def unique(pairs):
     return obj
 
 
+def nonfinite(token):
+    raise ValueError("invalid JSON constant: "+token)
+
+
 def config_json(path):
     return json.loads(
-        path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique, parse_float=str
+        path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique, parse_float=str,
+        parse_constant=nonfinite
     )
 
 
 def validate(rules):
-    if not rules: raise ValueError("empty dictionary")
+    if not isinstance(rules,dict) or not rules: raise ValueError("empty dictionary")
     for name, m in rules.items():
+        options={"units","target","decimal","codes","numeric_codes","missing_labels","ref","repair",
+                 "min","max","open_min","open_max","allowed","integer"}
+        if not isinstance(m,dict) or set(m)-options:
+            raise ValueError("unknown metric options: "+name)
+        if "ref" in m and (not isinstance(m["ref"],str) or not m["ref"].strip()):
+            raise ValueError("empty reference: "+name)
+        for k in ("open_min","open_max","numeric_codes","integer"):
+            if k in m and type(m[k]) is not bool: raise ValueError("expected boolean "+name+"."+k)
+        for k in ("min","max"):
+            if m.get("open_"+k) and k not in m: raise ValueError("missing "+name+"."+k)
+            if k in m: number(m[k])
+        if "allowed" in m:
+            if not isinstance(m["allowed"],list) or not m["allowed"]: raise ValueError("empty domain "+name)
+            for a in m["allowed"]: number(a)
+        if not isinstance(m.get("codes",{}),dict) or any(k!=k.strip() for k in m.get("codes",{})):
+            raise ValueError("codes must be an object of trimmed tokens")
+        if "missing_labels" in m and (not isinstance(m["missing_labels"],list) or
+                not all(isinstance(v,str) and v for v in m["missing_labels"])):
+            raise ValueError("invalid missing labels: "+name)
         if not name.strip() or not m["units"] or not isinstance(m["target"], str):
             raise ValueError("invalid metric: " + name)
         if m.get("decimal", ".") not in (".", ","):
             raise ValueError("unsupported decimal separator: " + name)
         if len({token(k) for k in m["units"]}) != len(m["units"]):
             raise ValueError("unit alias collision: " + name)
-        for scale, offset in m["units"].values():
+        for pair in m["units"].values():
+            if not isinstance(pair,list) or len(pair)!=2:
+                raise ValueError("units require [scale, offset]: "+name)
+            scale,offset=pair
             if not number(scale):
                 raise ValueError("zero scale: " + name)
             number(offset)
-        if "min" in m and "max" in m and number(m["min"]) > number(m["max"]):
-            raise ValueError("inverted bounds: " + name)
+        if "min" in m and "max" in m:
+            lo,hi=number(m["min"]),number(m["max"])
+            if lo>hi or (lo==hi and (m.get('open_min') or m.get('open_max'))):
+                raise ValueError("empty or inverted bounds: " + name)
         for label in m.get("codes", {}).values():
-            if label in ("ok", "") or "|" in label or label.startswith("relation:"):
-                raise ValueError("reserved code: " + label)
+            if (not isinstance(label,str) or not label.strip() or label=="ok" or "|" in label
+                or label.startswith("relation:")):
+                raise ValueError("reserved code in: " + name)
         numeric={}
         if m.get('numeric_codes'):
             for key,label in m.get('codes',{}).items():
-                try: value=parse_value(key,m)
+                try: value=parse_value(code_spelling(key,m),m)
                 except ValueError: continue
                 if numeric.setdefault(value,label)!=label:
                     raise ValueError('ambiguous numeric sentinel: '+name)
@@ -79,11 +112,22 @@ def parse_value(s, m):
     return number(s)
 
 
+def sentinel(v, m):
+    if m.get("numeric_codes"):
+        for code, label in m.get("codes", {}).items():
+            try:
+                if parse_value(code_spelling(code, m), m) == v:
+                    return label
+            except ValueError:
+                continue
+    return None
+
+
 def assess(r, rules):
     m = rules.get(r["metric"])
     r.update(rule_ref="", normalized="", scale="", offset="", steps="",
              parsed_value=r["value"].strip(),parsed_unit=r["unit"].strip(),
-             repair_ref="",repairs="[]")
+             repair_ref="",repairs="[]", limit_op="",limit_value="")
     if not m:
         return "unknown_metric", "", ""
     r["rule_ref"] = m.get("ref", "metrics/" + r["metric"])
@@ -103,6 +147,20 @@ def assess(r, rules):
         flags.append("missing")
     elif s.startswith(("<", ">", "≤", "≥")):
         flags.append("censored")
+        op=re.match(r'<=|>=|[<>≤≥]',s)[0]
+        bound=s[len(op):].strip()
+        try:
+            limit=parse_value(bound,m)
+            if bound in m.get("codes",{}) or sentinel(limit,m):
+                raise ValueError("threshold is a sentinel")
+        except ValueError:
+            flags.append("invalid_limit")
+        else:
+            if u in units:
+                a,b=map(number,units[u])
+                op={"≤":"<=","≥":">="}.get(op,op)
+                if a<0: op=op.translate(str.maketrans("<>","><"))
+                r.update(limit_op=op,limit_value=format(convert(limit,a,b),"f"))
     else:
         try:
             v = parse_value(s, m)
@@ -110,15 +168,8 @@ def assess(r, rules):
             flags.append("parse_error")
         else:
             r["normalized"] = str(v)
-            if m.get("numeric_codes"):
-                for code, label in m.get("codes", {}).items():
-                    try:
-                        sentinel = parse_value(code, m)
-                    except ValueError:
-                        continue
-                    if sentinel == v:
-                        flags.append(label)
-                        break
+            code=sentinel(v,m)
+            if code: flags.append(code)
     if flags:
         return "|".join(flags), "", m["target"]
     scale, offset = map(number, units[u])
@@ -139,7 +190,7 @@ def assess(r, rules):
     if (scale, offset) != (1, 0):
         ops.append("affine")
     r["steps"] = "|".join(ops)
-    x = v * scale + offset
+    x = convert(v, scale, offset)
     if "min" in m and (x < number(m["min"]) or (m.get("open_min") and x == number(m["min"]))):
         flags.append("below_min")
     if "max" in m and (x > number(m["max"]) or (m.get("open_max") and x == number(m["max"]))):
@@ -152,6 +203,7 @@ def assess(r, rules):
 
 
 def run(src, config, out):
+    source_hash,rule_hash = digest(src),digest(config)
     cfg = config_json(config)
     rules = cfg["metrics"]
     validate(rules)
@@ -197,13 +249,15 @@ def run(src, config, out):
             shutil.copyfile(p, out / name)
     for name in ('storage.py','verify.py'):
         shutil.copyfile(Path(__file__).with_name(name),out/name)
+    if (source_hash,rule_hash)!=(digest(out/"cells.csv"),digest(out/"rules.json")):
+        raise ValueError("source or dictionary changed during execution")
     (out/'relations.json').write_text(json.dumps(events,ensure_ascii=False,indent=2),encoding='utf8')
     for name, data, cols in [
         (
             "ledger",
             rows,
             fields
-            + " qc candidate target action link clean rule_ref normalized scale offset steps parsed_value parsed_unit repair_ref repairs".split(),
+            + " qc candidate target action link clean rule_ref normalized scale offset steps parsed_value parsed_unit repair_ref repairs limit_op limit_value".split(),
         ),
         (
             "clean",
@@ -246,6 +300,8 @@ def run(src, config, out):
             raw_blank_rate=blanks / len(g) if g else None,
             missing=missing_n,missing_rate=missing_n/len(g) if g else None,
             usable=sum(r['action']=='keep' for r in g),
+            quantified_limits=sum(bool(r["limit_op"]) for r in g),
+            duplicate_groups=len({(r["key"],r["metric"]) for r in g if r["action"]=="duplicate"}),
             explicitly_repaired=sum(r['repairs']!='[]' and r['action']=='keep' for r in g),
             conflicts=len({(r["key"], r["metric"]) for r in g if r["action"] == "conflict"}),
             converted_kept=sum("affine" in r["steps"] and r["action"] == "keep" for r in g),
@@ -266,7 +322,7 @@ def run(src, config, out):
         by_metric={k: summary(v) for k, v in by.items()},
         duplicate_key_groups=sum(len(g) > 1 for g in groups.values()),
         relation_checks=dict(Counter(e['status'] for e in events)),
-        engine='2.0',
+        engine='2.2',
         empty=not log,
         python=sys.version.split()[0],
         sha256={

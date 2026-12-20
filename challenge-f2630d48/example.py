@@ -47,7 +47,15 @@ def example(root,fonts):
     p['source']='before.svg'
     (root/'before.svg').write_text(f'<svg xmlns="{NS}" viewBox="0 0 780 180"><path d="M350 92 H426" stroke="black"/><text id="a">TEMP</text><text id="b">OD</text><text id="del">obsolete</text></svg>',encoding='utf8')
     save()
-    run(root/'plan.json',root/'svg')
+    checked=run(root/'plan.json',root/'svg')
+    if checked["versions"]["dual"]["visibility"]["status"]=="rendered":
+        original=(root/'before.svg').read_text(encoding="utf8")
+        (root/'before.svg').write_text(original.replace('<path','<rect width="780" height="180" fill="#173447"/><path'),encoding='utf8')
+        try: run(root/'plan.json',root/'invisible')
+        except ValueError as exc: assert "invisible SVG text line" in str(exc)
+        else: raise AssertionError('invisible SVG label accepted')
+        (root/'before.svg').write_text(original,encoding="utf8")
+        print("PASS rendered text and same-color rejection")
     p['protect'].append([0,0,340,178])
     try: solve(p,FontSet(p['fonts']),['en'])
     except ValueError as e: assert 'cannot fit' in str(e)

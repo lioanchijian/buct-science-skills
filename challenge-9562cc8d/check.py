@@ -65,3 +65,31 @@ with tempfile.TemporaryDirectory() as t:
         assert "gap linkage" in str(exc)
     else: raise AssertionError("reconnected missing visit escaped detection")
     print("PASS missing visit splits the line and an edited SVG cannot reconnect it unnoticed")
+    # documented two-argument verify must find a relative mirror next to plot.json
+    (home / "inputs").mkdir()
+    (home / "work").mkdir()
+    csv2 = home / "inputs" / "data.csv"
+    csv2.write_text("id,g,x,y\n1,A,0,1.5\n2,A,1,2.5\n3,B,0,3\n4,B,1,4\n", encoding="utf8")
+    db2 = home / "work" / "other.db"
+    with sqlite3.connect(db2) as con:
+        con.execute("create table obs(id text,g text,x real,y real)")
+        con.executemany("insert into obs values(?,?,?,?)",
+                        [("1", "A", 0, 1.5), ("2", "A", 1, 2.5), ("3", "B", 0, 3), ("4", "B", 1, 4)])
+    con.close()
+    cfg2 = home / "work" / "plot2.json"
+    save(cfg2, dict(id="id", group="g", x="x", y="y", xlabel="X (s)", ylabel="Y (mV)",
+                    kind="scatter", mirror={"path": "other.db", "table": "obs"}))
+    out2 = home / "work" / "mirrored"
+    run(csv2, cfg2, out2)
+    check(csv2, out2)
+    with sqlite3.connect(db2) as con:
+        con.execute("UPDATE obs SET y=9 WHERE id='1'")
+    con.commit()
+    con.close()
+    try:
+        check(csv2, out2)
+    except ValueError as exc:
+        assert "mirror drift" in str(exc)
+    else:
+        raise AssertionError("changed mirror escaped two-argument verify")
+    print("PASS relative mirror beside config is rechecked by two-argument verify")

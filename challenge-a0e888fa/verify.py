@@ -4,7 +4,10 @@ from collections import Counter, defaultdict
 from fractions import Fraction as F
 from pathlib import Path
 import unicodedata
-from storage import repair
+from storage import repair, code_spelling
+
+def factor(x):
+    return F(str(x).strip().replace('−','-'))
 
 
 def require(condition, detail):
@@ -32,35 +35,79 @@ def norm(s): return unicodedata.normalize('NFC',s.strip().replace('µ','μ'))
 
 def classify(r,rules):
     m=rules.get(r['metric'])
-    if not m: return ['unknown_metric'],None
+    if not m:
+        require(not any(r[k] for k in ("rule_ref","repair_ref","target","normalized","scale","offset","steps","limit_op","limit_value"))
+                and r['repairs']=='[]' and r['parsed_value']==r['value'].strip() and r['parsed_unit']==r['unit'].strip(),
+                r['source']+' unknown metric')
+        return ['unknown_metric'],None
     text,u,trace,blocked=repair(r['value'],r['unit'],m)
     require((text,u,trace)==(r['parsed_value'],r['parsed_unit'],json.loads(r['repairs'])),r['source']+' operation log')
+    # Traverse in reverse, checking that every stored intermediate spelling is connected.
+    recovered={"unit":u,"value":text}
+    for step in reversed(trace):
+        field=step["field"]
+        require(recovered[field]==step["after"],r["source"]+" disconnected correction")
+        recovered[field]=step["before"]
+    require(all(recovered[k]==r[k].strip() for k in recovered),r["source"]+" irrecoverable raw value")
     require(r['rule_ref']==m.get('ref','metrics/'+r['metric']),r['source']+' rule')
     require(r['repair_ref']==(m.get('repair',{}).get('ref','') if trace else ''),r['source']+' evidence')
     require(r['target']==m['target'],r['source']+' target')
     factors={norm(k):pair for k,pair in m['units'].items()}
     flags=[] if norm(u) in factors else ['unknown_unit']
+    threshold=None
+    canonical=None
     if blocked: flags.append(blocked)
     elif text in m.get('codes',{}): flags.append(m['codes'][text])
     elif not text: flags.append('missing')
-    elif text.startswith(('<','>','≤','≥')): flags.append('censored')
+    elif text.startswith(('<','>','≤','≥')):
+        flags.append('censored')
+        op=next(k for k in ('>=','<=','>','<','≥','≤') if text.startswith(k))
+        token=text[len(op):].strip()
+        try:
+            limit=frac(token,m)
+            if token in m.get("codes",{}): raise ValueError
+            if m.get("numeric_codes"):
+                for s in m.get("codes",{}):
+                    try: code=frac(code_spelling(s,m),m)
+                    except ValueError: continue
+                    if code==limit: raise ValueError
+        except ValueError: flags.append("invalid_limit")
+        else:
+            if norm(u) in factors:
+                scale,offset=map(factor,factors[norm(u)])
+                sign=op[0] in ('>','≥')
+                if scale<0: sign=not sign
+                expected=('>' if sign else '<')+('=' if op in ('<=','>=','≤','≥') else '')
+                threshold=expected,scale*limit+offset
     else:
         try: val=frac(text,m)
         except ValueError: flags.append('parse_error')
         else:
+            canonical=val
             if m.get('numeric_codes'):
                 for k,reason in m.get('codes',{}).items():
-                    try: code=frac(k,m)
+                    try: code=frac(code_spelling(k,m),m)
                     except ValueError: continue
                     if val==code:
                         flags.append(reason)
                         break
-    if flags:return flags,None
+    got=None if not r["limit_op"] and not r["limit_value"] else (r["limit_op"],F(r["limit_value"]))
+    require(got==threshold,r["source"]+" threshold")
+    require((not r['normalized'] and canonical is None) or (r['normalized'] and F(r['normalized'])==canonical),
+            r["source"]+" normalized")
+    if flags:
+        require(not any(r[k] for k in ["scale","offset","steps"]),r["source"]+" unexpected conversion")
+        return flags,None
     a,b=factors[norm(u)]
-    v=val*F(a)+F(b)
-    if 'min' in m and (v<F(m['min']) or (v==F(m['min']) and m.get('open_min'))):flags.append('below_min')
-    if 'max' in m and (v>F(m['max']) or (v==F(m['max']) and m.get('open_max'))):flags.append('above_max')
-    if 'allowed' in m and v not in map(F,m['allowed']): flags.append('domain')
+    v=val*factor(a)+factor(b)
+    expected_steps=[('trim',r['value']!=r['value'].strip()),('minus','−' in text),
+                    ('decimal_comma',',' in text),('exponent','e' in text.lower()),
+                    ('unit_normalize',u!=norm(u) or r['unit']!=r['unit'].strip()),
+                    ('unit_map',norm(u)!=norm(m['target'])),('affine',(factor(a),factor(b))!=(1,0))]
+    require(r["steps"]=="|".join(k for k,yes in expected_steps if yes),r['source']+' steps')
+    if 'min' in m and (v<factor(m['min']) or (v==factor(m['min']) and m.get('open_min'))):flags.append('below_min')
+    if 'max' in m and (v>factor(m['max']) or (v==factor(m['max']) and m.get('open_max'))):flags.append('above_max')
+    if 'allowed' in m and v not in map(factor,m['allowed']): flags.append('domain')
     if m.get('integer') and v.denominator!=1:flags.append('noninteger')
     return flags,v
 
@@ -79,7 +126,9 @@ def verify_qc(log,cfg,events):
     expected=[]
     holds=defaultdict(list)
     for spec in cfg.get('relations',[]):
-        for row in index.values():
+        for (table,_),row in index.items():
+            if spec.get("table",table)!=table: continue
+            hold=spec.get("hold","both")
             a,b=row[spec['left']],row[spec['right']]
             (fa,x),(fb,y)=decisions[a],decisions[b]
             state='unavailable'
@@ -87,8 +136,9 @@ def verify_qc(log,cfg,events):
                 cmp=(x>y)-(x<y)
                 state='pass' if cmp in {'<=':(-1,0),'<':(-1,),'==':(0,),'>=':(0,1),'>':(1,)}[spec['op']] else 'fail'
                 if state=='fail':
-                    for loc in (a,b):holds[loc].append('relation:'+spec['id'])
-            expected.append(dict(rule=spec['id'],ref=spec['ref'],left=a,right=b,op=spec['op'],status=state))
+                    for loc in {"left":[a],"right":[b],"both":[a,b]}[hold]:
+                        holds[loc].append('relation:'+spec['id'])
+            expected.append(dict(rule=spec['id'],ref=spec['ref'],left=a,right=b,op=spec['op'],status=state,hold=hold))
     require(events==expected,'cross-column checks')
     for r in log:
         loc=r['source']
@@ -98,24 +148,33 @@ def verify_qc(log,cfg,events):
 
 
 def verify(p):
+    if (p/'manifest.json').exists() and (p/'audit').is_dir():
+        from review import check_batch
+        verify(p/'audit')
+        check_batch(p)
+        return
     def load(name):
         with (p / name).open(encoding="utf-8-sig", newline="") as f:
             return list(csv.DictReader(f, strict=True))
 
-    q = json.loads((p / "quality.json").read_text(encoding="utf8"))
+    from audit import unique, nonfinite, validate
+    q = json.loads((p / "quality.json").read_text(encoding="utf8"),object_pairs_hook=unique,parse_constant=nonfinite)
     for filename in ["cells.csv", "rules.json", "audit.py","storage.py","verify.py",
                      "ledger.csv", "clean.csv","relations.json"]:
         require(
             hashlib.sha256((p / filename).read_bytes()).hexdigest() == q["sha256"][filename],
             filename,
         )
-    cfg=json.loads((p/"rules.json").read_text(encoding="utf-8-sig"),parse_float=str)
+    cfg=json.loads((p/"rules.json").read_text(encoding="utf-8-sig"),parse_float=str,
+                   object_pairs_hook=unique,parse_constant=nonfinite)
     rules=cfg["metrics"]
+    validate(rules)
     raw, log, clean = map(load, ["cells.csv", "ledger.csv", "clean.csv"])
     events=json.loads((p/'relations.json').read_text(encoding='utf8'))
     verify_qc(log,cfg,events)
     require(q['relation_checks']==Counter(e['status'] for e in events),'relation counts')
     require(len(raw) == len(log) == len({r["source"] for r in log}), "input coverage")
+    require(q['empty']==(not raw) and q['engine']=='2.2','version or empty status')
     groups = defaultdict(list)
     metrics = defaultdict(list)
     for k in rules:
@@ -126,6 +185,8 @@ def verify(p):
         metrics[r["metric"]].append(r)
         if r["key"].strip():
             groups[r["key"], r["metric"]].append(r)
+        else:
+            require(not r["link"],loc+" no key link")
         if r["qc"] != "ok":
             require(r["action"] == "hold", loc)
         else:
@@ -141,27 +202,30 @@ def verify(p):
         if m.get("decimal") == ",":
             text = text.replace(",", ".")
         value = F(r["candidate"])
-        require((value - F(b)) / F(a) == F(text) == F(r["normalized"]), loc)
+        require((value - factor(b)) / factor(a) == F(text) == F(r["normalized"]), loc)
         require(
-            F(a) == F(r["scale"]) and F(b) == F(r["offset"]) and r["target"] == m["target"], loc
+            factor(a) == F(r["scale"]) and factor(b) == F(r["offset"]) and r["target"] == m["target"], loc
         )
         if r["qc"] == "ok":
             require(r["value"].strip() not in m.get("codes", {}), loc)
             if "min" in m:
                 require(
-                    value > F(m["min"]) or (not m.get("open_min") and value == F(m["min"])), loc
+                    value > factor(m["min"]) or (not m.get("open_min") and value == factor(m["min"])), loc
                 )
             if "max" in m:
                 require(
-                    value < F(m["max"]) or (not m.get("open_max") and value == F(m["max"])), loc
+                    value < factor(m["max"]) or (not m.get("open_max") and value == factor(m["max"])), loc
                 )
             if m.get("integer"):
                 require(value.denominator == 1, loc)
             if "allowed" in m:
-                require(value in map(F, m["allowed"]), loc)
+                require(value in map(factor, m["allowed"]), loc)
     for k, group in groups.items():
         valid = [r for r in group if r["qc"] == "ok"]
         values = {F(r["candidate"]) for r in valid}
+        for r in group:
+            link=valid[0]["source"] if r["action"]=="duplicate" else group[0]["source"] if len(group)>1 else ""
+            require(r["link"]==link,r["source"]+" group link")
         for i, r in enumerate(valid):
             expected = "conflict" if len(values) > 1 else ("duplicate" if i else "keep")
             require(r["action"] == expected, k)
@@ -193,6 +257,9 @@ def verify(p):
             "blanks",
         )
         kept = [r for r in rows if r["action"] == "keep"]
+        require(stats["quantified_limits"]==sum(bool(r['limit_value']) for r in rows),'quantified limits')
+        require(stats["duplicate_groups"]==len({(r["key"],r["metric"]) for r in rows if r["action"]=="duplicate"}),
+                'duplicate groups with a representative')
         require(stats['usable']==len(kept) and
                 stats['explicitly_repaired']==sum(bool(json.loads(r['repairs'])) for r in kept),'usable and repaired')
         loss=sum(not r['value'].strip() or any(label in r['qc'].split('|') for label in

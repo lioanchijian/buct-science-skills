@@ -66,6 +66,12 @@ def demo(out,png=True):
     try: build(out/'isolate.json',out/'dim')
     except ValueError as e: assert 'opacity' in str(e)
     else: raise AssertionError('old opacity damaged the icon')
+    write(fig['source'],original.replace('id="s1"','id="s1" transform="translate(200 0) scale(1.5)"'))
+    try: build(out/'isolate.json',out/'outside')
+    except ValueError as e: assert 'outside canvas' in str(e)
+    else: raise AssertionError('off-canvas placement accepted')
+    assert transformed([(1,2)],'translate(5,10) scale(3)')==[(8,16)]
+    print('PASS transform order and out-of-canvas rejection')
     print('PASS paint isolation, local clip reference, opacity rejection')
     print('2 figures, 4 placements, incremental SVG identical, swapped stage rejected, PNG:',png)
 if __name__=='__main__': demo(sys.argv[1],'--svg-only' not in sys.argv)

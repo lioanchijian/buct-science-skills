@@ -5,6 +5,8 @@ import math
 import numpy as np
 from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.transforms import Bbox
+from matplotlib.path import Path as MplPath
+from matplotlib.transforms import Affine2D, TransformedPath
 
 
 def white(c):
@@ -38,6 +40,51 @@ def image_on_white(im):
             # Pixels outside the artist remain unpainted, e.g. a masked cell.
             part[:,:,3]=np.where(part[:,:,3]>0,255,0)
     return im
+
+
+def painted_rects(alpha):
+    """Merge vertically repeated runs without filling holes in a masked image."""
+    active={}
+    for row,values in enumerate(alpha):
+        live=(values!=0)
+        edges=np.flatnonzero(np.diff(live,prepend=False,append=False))
+        runs={tuple(map(int,pair)) for pair in edges.reshape(-1,2)}
+        for key in sorted(active.keys()-runs):
+            yield key[0],active.pop(key),key[1],row
+        for key in sorted(runs):
+            active.setdefault(key,row)
+    for key,first in sorted(active.items()):
+        yield key[0],first,key[1],len(alpha)
+
+
+def flat_vector_image(renderer, draw, gc, x, y, im, transform):
+    """Keep missing pixels unpainted, with no PDF alpha channel or soft mask."""
+    if not (im.ndim==3 and im.shape[-1]==4 and im.size) or im[:,:,3].min()==255:
+        return draw(renderer,gc,x,y,im,transform)
+    alpha=im[:,:,3]
+    if not alpha.any(): return
+    flat=image_on_white(im)
+    flat[:,:,3]=255
+    if not alpha.all():
+        h,w=alpha.shape
+        step=1./renderer.get_image_magnification()
+        if gc.get_clip_path()[0] is not None:
+            # Retain the artist's own non-rectangular clipping path.
+            for l,b,r,t in painted_rects(alpha):
+                patch=np.ascontiguousarray(flat[b:t,l:r])
+                if transform is None:
+                    draw(renderer,gc,x+l*step,y+b*step,patch,None)
+                else:
+                    local=Affine2D().scale((r-l)/w,(t-b)/h).translate(l/w,b/h)
+                    draw(renderer,gc,x,y,patch,local+transform)
+            return
+        boxes=np.asarray(list(painted_rects(alpha)),dtype=float)
+        vertices=boxes[:,[0,1,2,1,2,3,0,3,0,1]].reshape(-1,2)
+        codes=np.tile(np.array([1,2,2,2,79],np.uint8),len(boxes))
+        placement=(Affine2D().scale(step) if transform is None else
+                   Affine2D().scale(1./w,1./h)+transform)
+        gc.set_clip_path(TransformedPath(MplPath(vertices,codes),placement+Affine2D().translate(x,y)))
+    return draw(renderer,gc,x,y,flat,transform)
 
 
 def opaque_gc(gc):

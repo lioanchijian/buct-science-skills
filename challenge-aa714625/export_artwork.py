@@ -14,7 +14,7 @@ from PIL import Image
 import numpy as np
 
 from preflight import inspect
-from print_support import white, flat_agg, tidy
+from print_support import white, flat_agg, tidy, flat_vector_image
 
 @contextlib.contextmanager
 def controls(fmt,rule):
@@ -31,7 +31,12 @@ def controls(fmt,rule):
     def prepare(gc):
         g=copy.copy(gc)
         width=gc.get_linewidth()
-        if width>0: g.set_linewidth(max(limit,width))
+        if width>0:
+            g.set_linewidth(max(limit,width))
+            phase,dashes=gc.get_dashes()
+            if width<limit and dashes is not None and len(dashes) and max(dashes)<limit:
+                ratio=limit/width
+                g.set_dashes((phase or 0)*ratio,[v*ratio for v in dashes])
         if flat:
             rgb=white(gc.get_rgb())
             if rgb is None: g.set_linewidth(0)
@@ -51,14 +56,8 @@ def controls(fmt,rule):
             return RendererBase._draw_text_as_path(self,g,x,y,s,prop,angle,ismath)
         return old['draw_text'](self,g,x,y,s,prop,angle,ismath,mtext)
     def image(self,gc,x,y,im,transform=None):
-        if flat and im.ndim==3 and im.shape[-1]==4 and im.size and im[:,:,3].min()<255:
-            # Blockwise blending avoids a second full-frame float image.
-            im=im.copy()
-            for u in range(0,len(im),128):
-                part=im[u:u+128]
-                a=part[:,:,3:4].astype(np.float32)/255
-                part[:,:,:3]=np.rint(part[:,:,:3]*a+255*(1-a)).astype(np.uint8)
-                part[:,:,3]=255
+        if flat:
+            return flat_vector_image(self,old['draw_image'],prepare(gc),x,y,im,transform)
         return old['draw_image'](self,prepare(gc),x,y,im,transform)
     def collection(self,gc,master_transform,paths,all_transforms,offsets,offset_trans,
                    facecolors,edgecolors,linewidths,linestyles,antialiaseds,urls,offset_position):
@@ -187,6 +186,7 @@ def render(fig,q,path):
     mpl.rcParams.update({'savefig.bbox':None,'savefig.pad_inches':0,'savefig.transparent':False,
         'savefig.facecolor':'white','pdf.fonttype':42,'ps.fonttype':42,'pdf.use14corefonts':False,
         'ps.useafm':False,'pdf.compression':9,'ps.usedistiller':None,'text.usetex':False,
+        'image.composite_image':False,
         'hatch.linewidth':max(mpl.rcParams['hatch.linewidth'],(q.get('min_line_width_pt') or 0)+.002)})
     area=layout(fig,q)
     kw=dict(bbox_inches=area,pad_inches=0,facecolor='white',edgecolor='none',transparent=False)

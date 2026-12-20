@@ -1,13 +1,13 @@
 # 科研汇总表逐格核账
 
-一份可由 Agent 调用、也可在本机直接运行的清洗工具。它将每个源测量格与规则、换算过程、最终去向关联。原始输入保持只读，输出应指向新目录。使用 Python 3.9 以上的标准库，运行时无需联网。所有样例都是为测试编写的虚构数据。
+一份可由 Agent 调用、也可在本机直接运行的清洗工具。它将每个源测量格与规则、换算过程、最终去向关联。当前版本 2.2。原始输入保持只读，输出应指向新目录。使用 Python 3.9 以上的标准库，运行时无需联网。所有样例都是为测试编写的虚构数据。
 
 ## 先看一个比例换算
 
 在本目录执行以下命令。重跑时把 demo 换成新的目录名。
 
     python -B table.py wide.csv wide.json demo
-    python verify.py demo/audit
+    python -B verify.py demo
     python check.py
 
 样例的第 1 条记录来自组别 0007 的 T0。规则规定小数点写作逗号，比例转百分数乘 100。源串 0,125 经换算成为 12.500 %。第 2、3 条记录有相同的组别和时间，组别尾空格由别名表显式消除。两条记录分别存成百分数和比例，统一单位后才判重。第 4 条的 -999,0 通过字典匹配数值型缺失码，保留同一行的真实样本量 0。
@@ -20,6 +20,8 @@
 |---|---|
 | demo/source.snapshot、manifest.json | 原始字节、来源名、记录数和 SHA256 |
 | demo/lineage.jsonl | 每格原始业务键、规范键、原记录 ID、JSON 空值标记 |
+| demo/records.csv | 每行都在。每个测量列追加 __metric、__clean、__target、__action、__qc、__limit_op、__limit_value，双下划线前为原列名 |
+| demo/changes.csv、quality.md | 非保留格和变更格的清单，按原行与测量格分开统计的报告。主键别名改动另见 lineage.jsonl |
 | demo/audit/cells.csv、rules.json | 进入数值引擎的所有格和规则快照 |
 | demo/audit/ledger.csv | 原值与单位、规范数、乘数与偏移、候选值、质控、动作、代表格及规则依据 |
 | demo/audit/clean.csv | 每个可用键和指标保留一个值，适合回连，隔离项不在此表 |
@@ -27,11 +29,11 @@
 
 ## 换成自己的字典
 
-故障示例用 python -B table.py faults.csv faults.json batch，再用 python -B verify.py batch/audit 和 python -B faultcheck.py 核对。24 行各含 4 格，手工标注有 73 个可用值、14 个隔离、7 个等值重复、2 个冲突。每个位置都核对动作、规范值和目标单位。
+故障示例用 python -B table.py faults.csv faults.json batch，再用 python -B verify.py batch 和 python -B faultcheck.py 核对。24 行各含 4 格，手工标注有 73 个可用值、14 个隔离、7 个等值重复、2 个冲突。每个位置都核对动作、规范值和目标单位。
 
-repair 以明确出处 ref 为前提。width 处理全角数字与常见数值符号，powers 处理乘十的幂，group 校验三位分组，footnotes 只去已知尾注。embedded_units 提供白名单，allow_embedded_only 明确允许从值中读取缺报的单位。unit_recode 仅在编码往返且结果命中字典时恢复单位。unit_aliases 指定单位别名，value_aliases 只能恢复为已声明的缺失码。missing_labels 决定除原始空白外的缺失统计范围。未检出和删失默认不混入缺失。
+repair 以明确出处 ref 为前提。width 处理全角英数与常见单位、数值符号，powers 处理乘十的幂，group 校验三位分组，footnotes 只去已知尾注；字母脚注只从数字或符号后剥离，属于 `kPag` 这类单位词结尾时保留。数值为已声明的特殊码或空白时单位仍按同一规则修复并留下记录。numeric_codes 同时识别带已声明分组符与科学计数写法的等价串，需在 repair 中给出 group 或 powers。embedded_units 提供白名单，allow_embedded_only 明确允许从值中读取缺报的单位。value_recode 可声明从 latin1 或 cp1252 往返还原 UTF-8 存储错误，修复后仍需通过数字语法、字典与 QC。unit_recode 仅在编码往返且结果命中字典时恢复单位。unit_aliases 指定单位别名，value_aliases 只能恢复为已声明的缺失码。missing_labels 决定除原始空白外的缺失统计范围。未检出和删失默认不混入缺失。
 
-relations 在去重前同时比较同一行内可用的两个测量列，按 id、ref、left、op、right 指定规则。op 支持 <、<=、==、>=、>。两列不能直接比较时记录 unavailable，违例默认隔离这两格。不要按观察结果猜测单位、量级或对调端点。
+relations 在去重前同时比较同一行内可用的两个测量列，按 id、ref、left、op、right 指定规则。op 支持 <、<=、==、>=、>。两列不能直接比较时记录 unavailable，违例默认隔离这两格。hold 可设为 left、right 或 both，table 可限定来源表。不要按观察结果猜测单位、量级或对调端点。
 
 复制 wide.json 并按数据字典重写配置。layout.table 用稳定表名，keys 包含能区分观察的所有字段，id 是用于定位的原记录编号列。记录序号从 1 开始，指解析后的逻辑记录。aliases 只做确切匹配。每个 measurements 项提供 value 列以及 metric 和 unit。常量用 metric、unit，随行变化用 metric_column、unit_column。源单位缺报时切勿按常见量纲推测。
 
@@ -45,3 +47,9 @@ relations 在去重前同时比较同一行内可用的两个测量列，按 id�
 keep、duplicate、hold、conflict 四类动作互斥。问题按原因分别计数，不能简单相加。raw_blank_rate 只统计原值空白，按具体工单另算包括特殊码的缺失率。changed_kept 包含格式变化，converted_kept 只算非恒等换算。清洗引擎用 Decimal，复核器另用有理数逆算、重建有效子集、逐项重算摘要。复核器检查数值引擎的产物，不能判定字典本身、来源定位或研究设计是否正确。仍须从原件抽核，最终交付遵循实际工单。
 
 更新映射或规则时保留旧版、依据和输入摘要，新增一条覆盖变更的测试，再跑 check.py。出现损坏文件、字段缺失、权限错误或重复定位时先纠正来源或路径，换新目录执行。小数计算精度设为 100 位，超限不精确计算会中止。按内存规模处理单张表。含人类受试者信息的数据应保留在获准环境内。请按字符串安全读取原始 CSV，避免电子表格自动执行公式或更改编号。
+
+## 从结果独立复核
+
+对 table.py 生成的目录运行 python -B demo/verify.py demo。程序从 source.snapshot 按已声明布局重新逐行比对原值、键、单位、记录号、JSON 空值、清洗结果和原因清单。另用有理数核对换算、删失阈值、边界和去重，用反向操作链核对修复前字符串。读回计数后再次生成质量报告核对。只运行 python -B demo/verify.py demo/audit 时检查范围是展开后的数值格。复核与清洗共用格式解析和允许的修复函数，最终仍要检查规则的科学依据。若需重新执行，保持输入文件名或显式指定 layout.table，使用 demo/table.py、demo/source.snapshot 与 demo/audit/rules.json，输出到新位置。
+
+删失数值的界限和方向在目标尺度单列记录。若倍率为负，不等号也反向。未声明含义的限值、未知单位和歧义符号不产生可用测量。JSON null 和 CSV 空白均作为缺报处理，JSON null 可由谱系中的 null 标志区分。原表空白行、缺列和不等宽行会报错，需要先核对原件再转换。

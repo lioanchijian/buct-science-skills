@@ -74,6 +74,61 @@ def asset_svg(data,prefix):
             e.set(k,v)
     return root
 
+def coordinates(text):
+    number=r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[Ee][-+]?\d+)?"
+    require(not re.sub(number,'',text).strip(' ,\n\r\t'),'unsupported coordinates '+text)
+    result=list(map(float,re.findall(number,text)))
+    require(all(map(math.isfinite,result)),'non-finite coordinates')
+    return result
+
+def transformed(points,text):
+    function=r'([a-zA-Z]+)\s*\(([^()]*)\)'
+    require(not re.sub(function,'',text).strip(' ,\n\r\t'),'unsupported transform '+text)
+    # SVG lists are post-multiplied, so the last transform acts on local points first.
+    for op,raw in reversed(re.findall(function,text)):
+        v=coordinates(raw)
+        if op=='matrix' and len(v)==6: a,b,c,d,e,f=v
+        elif op=='translate' and len(v) in (1,2): a,b,c,d,e,f=1,0,0,1,v[0],v[1] if len(v)==2 else 0
+        elif op=='scale' and len(v) in (1,2): a,b,c,d,e,f=v[0],0,0,v[-1],0,0
+        elif op=='rotate' and len(v) in (1,3):
+            theta=math.radians(v[0])
+            u,t=v[1:] if len(v)==3 else (0,0)
+            a=d=math.cos(theta)
+            b=math.sin(theta)
+            c=-b
+            e,f=u-(a*u+c*t),t-(b*u+d*t)
+        elif op in ('skewX','skewY') and len(v)==1:
+            shift=math.tan(math.radians(v[0]))
+            a,b,c,d,e,f=1,shift if op=='skewY' else 0,shift if op=='skewX' else 0,1,0,0
+        else: raise ValueError('unsupported transform '+op)
+        require(a*d-b*c!=0,'zero area in slot transform')
+        points=[(a*x+c*y+e,b*x+d*y+f) for x,y in points]
+    return points
+
+def canvas_box(slot,parents,root,box):
+    require(len(box)==4 and all(math.isfinite(v) for v in box) and min(box[2:])>0,'invalid local box')
+    x,y,w,h=box
+    pts=[(x,y),(x+w,y),(x,y+h),(x+w,y+h)]
+    target=slot
+    while target is not None:
+        require(not re.search(r'(^|;)\s*transform\s*:',target.get('style',''),re.I),
+                'flatten CSS transforms before placement')
+        if target is not root and target.tag==tag("svg"):
+            raise ValueError("flatten nested SVG viewports before placement")
+        pts=transformed(pts,target.get("transform",""))
+        target=parents.get(target)
+    if root.get("viewBox"):
+        u,v,width,height=coordinates(root.get("viewBox"))
+    else:
+        u=v=0
+        width,height=[float(root.get(k,'0').replace('px','')) for k in ('width','height')]
+    require(min(width,height)>0,'need an explicit positive drawing canvas')
+    left,top=min(x for x,y in pts),min(y for x,y in pts)
+    right,bottom=max(x for x,y in pts),max(y for x,y in pts)
+    require(left>=u-1e-6 and top>=v-1e-6 and right<=u+width+1e-6 and bottom<=v+height+1e-6,
+            'placement outside canvas '+slot.get('id'))
+    return [left,top,right,bottom]
+
 def visible_slot(slot,parents):
     e=slot
     while e is not None:
@@ -92,7 +147,9 @@ def visible_slot(slot,parents):
 ALLOWED=set('fill stroke stroke-width stroke-dasharray stroke-linecap stroke-linejoin font-family font-size font-weight font-style letter-spacing color opacity fill-opacity stroke-opacity'.split())
 def style(e,attrs):
     require(attrs and set(attrs)<=ALLOWED, 'invalid style key or empty style')
-    old=[t for t in e.get('style','').split(';') if t.strip() and t.partition(':')[0].strip() not in attrs]
+    # Inline declaration names are case-insensitive; drop old values so the new
+    # role actually wins even when the source wrote FILL or Stroke.
+    old=[t for t in e.get('style','').split(';') if t.strip() and t.partition(':')[0].strip().lower() not in attrs]
     for k,v in attrs.items():
         v=str(v)
         require(not re.search(r'[;{}]|url\s*\(',v,re.I),'use literal style values')
@@ -135,6 +192,32 @@ def preview(svg,png,width):
     b=png.read_bytes()
     require(b[:8]==b'\x89PNG\r\n\x1a\n' and int.from_bytes(b[16:20],'big')==width,'bad preview')
     return [engine,width,int.from_bytes(b[20:24],'big'),sha(b)]
+def prove_visible(root,instances,width):
+    """Compare a preview with and without each instance. A zero difference needs review."""
+    try:
+        import cairosvg, io
+        from PIL import Image, ImageChops
+    except (ImportError,OSError):
+        return {"status":"manual","reason":"CairoSVG and Pillow required for per-slot checks"}
+    def render():
+        raster=cairosvg.svg2png(bytestring=ET.tostring(root),output_width=width)
+        with Image.open(io.BytesIO(raster)) as im: return im.convert('RGBA')
+    ref=render()
+    index={e.get("id"):e for e in root.iter() if e.get("id")}
+    for item in instances:
+        slot=index[item["slot"]]
+        mounted=slot[0]
+        slot.remove(mounted)
+        try: delta=ImageChops.difference(render(),ref)
+        finally: slot.append(mounted)
+        bands=delta.split()
+        changed=bands[0]
+        for band in bands[1:]: changed=ImageChops.lighter(changed,band)
+        area=sum(changed.histogram()[1:])
+        require(area>0,'no visible pixels for '+item['slot'])
+        item["changed_pixels"]=area
+    return {"status":"visible","width":width,"renderer":"CairoSVG"}
+
 def name(n):
     require(n and re.fullmatch(r'[\w.-]+',n) and n not in ['.','..'],'unsafe name '+str(n))
     return n
@@ -188,10 +271,11 @@ def build(planfile,out):
                 require(key==fig['expected'][i],'stage/asset mismatch '+i)
                 require(i in index,'missing slot '+i)
                 visible_slot(index[i],parents)
+                page_rect=canvas_box(index[i],parents,root,c['box'])
                 prefix='m%d_'%j
                 while any(k.startswith(prefix) for k in index): prefix='_'+prefix
                 mount(index[i],c['box'],assets[key],prefix)
-                records.append(dict(c,slot=i,asset=key,sha256=kit['assets'][key]['sha256']))
+                records.append(dict(c,slot=i,asset=key,sha256=kit['assets'][key]['sha256'],canvas_bounds=page_rect))
             for i,a in attrs.items(): style(index[i],a)
             ET.ElementTree(root).write(svg,encoding='utf-8',xml_declaration=True)
             data=svg.read_bytes()
@@ -209,6 +293,7 @@ def build(planfile,out):
                     'instances':records,'roles':roles,'labels':approved,'terms':terms,'canvas':inspect_svg(data)['canvas']}
             if fig.get('png_width'):
                 record['preview']=preview(svg,tmp/(filename+'.png'),int(fig['png_width']))
+                record['visibility']=prove_visible(actual,records,min(int(fig['png_width']),1600))
             audit.append(record)
         save(tmp/'audit.json',audit)
         shutil.copytree(tmp,out,dirs_exist_ok=True)

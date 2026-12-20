@@ -25,7 +25,15 @@ def check(src, out, config=None):
     if any(m.get(k) != v for k, v in meta.items()):
         raise ValueError("source drift")
     if c.get("mirror"):
-        compare = reconcile(rows, c, (config or src).parent)
+        home = (config or src).parent
+        if config is None and not (home / c["mirror"]["path"]).exists():
+            # draw.py resolves mirror.path against the directory holding plot.json.
+            # When verify is called with only the source, try the usual work folders.
+            for alt in (Path.cwd(), out.parent, out):
+                if (alt / c["mirror"]["path"]).exists():
+                    home = alt
+                    break
+        compare = reconcile(rows, c, home)
         if "comparison.json" not in m["files"] or not compare["match"] or compare != load("comparison.json"):
             raise ValueError("mirror drift")
     if c.get("expected_rows") is not None and len(rows) != c["expected_rows"]:

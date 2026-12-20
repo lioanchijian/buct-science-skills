@@ -47,6 +47,7 @@ class FontSet:
                 f.close()
             except ImportError: self.cover.append(None)
         self.names=[self.font(i,16).getname()[0] for i in range(len(paths))]
+        self.styles=[' '.join(self.font(i,16).getname()[1:]).lower() for i in range(len(paths))]
     @functools.lru_cache(None)
     def font(self,i,size): return ImageFont.truetype(str(self.paths[i]),size)
     @functools.lru_cache(None)
@@ -186,6 +187,49 @@ def clear(plan,base,src):
                 before.crop(b),plate.crop(b)).split()),'deletion did not change any pixels: '+m['id'])
     return before,plate,mask.point(lambda v:255 if v else 0)
 
+def visible_svg(root,labels,w,h):
+    """Measure rendered ink against a copy with just the target labels removed."""
+    try: import cairosvg
+    except (ImportError,OSError):
+        return {"status":"manual","reason":"CairoSVG unavailable"}
+    scale=min(2.,2400/max(w,h))
+    dims=max(1,round(w*scale)),max(1,round(h*scale))
+    def render(tree):
+        raw=cairosvg.svg2png(bytestring=ET.tostring(tree),output_width=dims[0],output_height=dims[1])
+        with Image.open(io.BytesIO(raw)) as im: return im.convert('RGBA')
+    actual=render(root)
+    elements={e.get("id"):e for e in root if e.get("id")}
+    for label in labels:
+        if label['deleted']: continue
+        key=label["id"]
+        node=elements[key]
+        at=list(root).index(node)
+        root.remove(node)
+        try: delta=ImageChops.difference(actual,render(root))
+        finally: root.insert(at,node)
+        channels=delta.split()
+        changed=channels[0]
+        for band in channels[1:]: changed=ImageChops.lighter(changed,band)
+        for line in label["lines"]:
+            a,b,c,d=line["ink"]
+            rect=math.floor(a*dims[0]/w),math.floor(b*dims[1]/h),math.ceil(c*dims[0]/w),math.ceil(d*dims[1]/h)
+            n=sum(changed.crop(rect).histogram()[1:])
+            require(n>0,'invisible SVG text line: '+key)
+            line['visible_pixels']=n
+    return {"status":"rendered","renderer":"CairoSVG","size":list(dims)}
+
+
+def static_source(root):
+    for e in root.iter():
+        require(e.tag not in {tag("script"),tag("foreignObject")},"static SVG required")
+        for k,v in e.attrib.items():
+            if k.split('}')[-1]=='href':
+                require(v.startswith(('#','data:image/png;base64,','data:image/jpeg;base64,')),'inline SVG resources first')
+        styles=[e.text or ""] if e.tag==tag('style') else []
+        for text in styles+list(e.attrib.values()):
+            require(not re.search(r'@import|url\s*\(\s*(?![\x22\x27]?#)',text,re.I),
+                    'use only local references in static SVG')
+
 def run(planfile,folder):
     planfile=Path(planfile).resolve()
     base=planfile.parent
@@ -208,7 +252,9 @@ def run(planfile,folder):
         result={'order':order,'labels':[]}
         report['versions'][stem]=result
         if vector:
+            require(b"<!ENTITY" not in data.upper(),"inline text entities before editing")
             root=ET.fromstring(data)
+            static_source(root)
             require(root.tag==tag('svg') and list(map(float,root.get('viewBox','').replace(',',' ').split()))==[0,0,w,h],'need viewBox="0 0 W H"')
             before=structural(root,ids)
             targets={}
@@ -225,6 +271,7 @@ def run(planfile,folder):
             size,lines=layout[key]
             color=m.get('fill',p.get('fill','#173447'))
             if vector:
+                require(key in targets,"missing target label "+key)
                 el=targets[key]
                 require(''.join(el.itertext())==m['old'],'wrong source label '+key)
                 el.clear()
@@ -239,7 +286,10 @@ def run(planfile,folder):
                 for i,s,x,y in line['runs']:
                     actual[line['language']]+=s
                     if vector:
-                        span=ET.SubElement(el,tag('tspan'),{'x':str(x),'y':str(y),'font-family':fs.names[i]})
+                        attrs={'x':str(x),'y':str(y),'font-family':fs.names[i]}
+                        if 'bold' in fs.styles[i]: attrs['font-weight']='bold'
+                        if 'italic' in fs.styles[i] or 'oblique' in fs.styles[i]: attrs['font-style']='italic'
+                        span=ET.SubElement(el,tag('tspan'),attrs)
                         span.text=s
                     else: draw.text((x,y),s,font=fs.font(i,size),anchor='ls',fill=color)
                 if not vector:
@@ -254,6 +304,8 @@ def run(planfile,folder):
             check=ET.parse(file).getroot()
             require(structural(check,ids)==before,'non-target structure changed')
             result['untouched_sha256']=before
+            static_source(check)
+            result['visibility']=visible_svg(check,result['labels'],w,h)
             for label in result['labels']:
                 el=next(e for e in check if e.get('id')==label['id'])
                 require(''.join(el.itertext())==''.join(label['drawn'].values()).replace('\n',''),'SVG readback')

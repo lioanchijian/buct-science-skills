@@ -3,7 +3,7 @@
     python -B draw.py demo.csv demo.json demo-out
     python -B verify.py demo.csv demo-out
 
-预期示例为 PASS scatter 8 record links。查看 figure.png、figure.pdf、figure.svg 和 gray.png。marks.json 按系列链接记录、对应 x/y 和统计量；interval 按 Q1、中位数、Q3 给出三位置；ecdf 在最小值处增加零起点。rows.json 保留每行处理原因，manifest.json 给出摘要，caption.txt 给出基础图注。可编辑源为原表、配置、draw.py 与 source.py。verify.py 用于交付前复核。保持所有文件相对路径，迁移到新环境时核对字体版本和 PDF。图注须补充本案出处、筛选与结论。
+预期示例为 PASS scatter 8 record links。查看 figure.png、figure.pdf、figure.svg 和 gray.png。marks.json 按系列链接记录、对应 x/y 和统计量；interval 按 Q1、中位数、Q3 给出三位置；ecdf 在最小值处增加零起点。rows.json 保留每行处理原因，manifest.json 给出摘要，caption.txt 给出基础图注。可编辑源为原表、配置、draw.py 与 source.py。verify.py 用于交付前复核。若配置了 mirror，draw.py 相对配置文件目录解析镜像路径；只传原表与输出目录运行 verify.py 时，会在原表目录、当前目录、输出目录及其父目录中寻找同一个镜像文件并列明检查，找不到即报错。保持所有文件相对路径，迁移到新环境时核对字体版本和 PDF。图注须补充本案出处、筛选与结论。
 
 ## 环境与输入
 

@@ -29,7 +29,31 @@ def close(actual, expected):
 def review(path, marks):
     root=ET.parse(path).getroot()
     require(root.tag==SVG+"svg", "document")
-    nodes={e.get("id"):e for e in root.iter() if e.get("id")}
+    ids=[e for e in root.iter() if e.get("id")]
+    nodes={e.get("id"):e for e in ids}
+    require(len(nodes)==len(ids), "ambiguous SVG IDs")
+    parents={child:parent for parent in root.iter() for child in parent}
+    checked=set()
+    def fixed_geometry(node):
+        # Matplotlib writes untransformed page coordinates for these specific objects.
+        # An editor can move a series without changing any individual x or y attribute.
+        while node is not None and node not in checked:
+            style=node.get("style","").lower().replace(" ","")
+            require(not node.get("transform") and "transform:" not in style,
+                    "unexpected transform on data or plot window")
+            require(node.get("display") != "none" and "display:none" not in style and
+                    node.get("visibility") not in ("hidden","collapse") and "visibility:hidden" not in style,
+                    "hidden data or plot window")
+            checked.add(node)
+            node=parents.get(node)
+    for key,group in nodes.items():
+        if key.startswith(("data-series-","median-")) or key=="plot-window":
+            for node in group.iter():
+                fixed_geometry(node)
+                if node.tag==SVG+"use":
+                    ref=node.get("{http://www.w3.org/1999/xlink}href",node.get("href",""))
+                    require(ref.startswith("#") and ref[1:] in nodes,"missing marker definition")
+                    fixed_geometry(nodes[ref[1:]])
     require("plot-window" in nodes, "missing plotting window")
     window = coords(nodes["plot-window"].find(SVG+"path"))
     left,right=min(v[1] for v in window),max(v[1] for v in window)

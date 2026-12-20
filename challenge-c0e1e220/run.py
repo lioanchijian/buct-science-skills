@@ -1,6 +1,6 @@
 """Dictionary-driven CSV/SQLite analysis. Paths in a plan are relative to the plan."""
 import csv, json, sys, platform, datetime, warnings, shutil, sqlite3, traceback
-from decimal import Decimal,InvalidOperation
+from decimal import Decimal, InvalidOperation, Inexact, localcontext
 from collections import Counter,defaultdict
 from contextlib import closing
 from pathlib import Path
@@ -77,7 +77,7 @@ def reconcile(rows,other,mapping,cfg):
             if z is None or st in f.get("missing",cfg.get("missing",[""])): vals.append(None)
             elif f.get("type","text")=="number":
                 try:
-                    val=Decimal(st)
+                    val=Decimal(st.replace("−", "-"))
                     vals.append(val if val.is_finite() else st)
                 except InvalidOperation:vals.append(st)
             else:vals.append(st)
@@ -91,8 +91,26 @@ def reconcile(rows,other,mapping,cfg):
                 unmapped_source=sorted(set(rows[0])-set(mapping)),
                 unmapped_mirror=sorted(set(other[0])-set(mapping.values())))
 
+def decimal(x):
+    value = Decimal(str(x).strip().replace("−", "-"))
+    if not value.is_finite() or abs(value.adjusted()) > 500:
+        raise ValueError("not a finite measurement in the supported range")
+    return value
+
+def numeric_rule(field, spec):
+    scale, offset = decimal(spec.get("scale", 1)), decimal(spec.get("offset", 0))
+    lo = decimal(spec["min"]) if spec.get("min") is not None else None
+    hi = decimal(spec["max"]) if spec.get("max") is not None else None
+    need(scale != 0 and (lo is None or hi is None or lo <= hi),
+         "invalid scale or reversed limits for " + field)
+    return scale, offset, lo, hi
+
+def signature(row):
+    return tuple((type(x).__name__, x) for x in row.values())
+
 def clean(rows,cfg,out,report):
     defs=cfg["fields"]
+    conversion = {k:numeric_rule(k,v) for k,v in defs.items() if v["type"]=="number"}
     need(set(defs)<=set(rows[0]),"dictionary names not found")
     key=cfg.get('key',[])
     policy=cfg['duplicates']
@@ -119,27 +137,34 @@ def clean(rows,cfg,out,report):
             need(typ in ['number','text','date','category'],'unknown field type')
             try:
                 if typ=='number':
-                    z=float(z.replace("−","-"))*float(f.get('scale',1))
-                    if not np.isfinite(z):raise ValueError
+                    scale, offset, lo, hi = conversion[k]
+                    with localcontext() as context:
+                        context.prec = 100
+                        context.traps[Inexact] = True
+                        physical = decimal(z) * scale + offset
+                    if (lo is not None and physical < lo) or (hi is not None and physical > hi):
+                        note(i,k,'outside dictionary range','set null')
+                        rec[k]=None
+                        continue
+                    z=float(physical)
+                    if not np.isfinite(z) or (physical != 0 and z == 0):
+                        raise ValueError
                 elif typ=='date':z=datetime.datetime.strptime(z,f['format']).date().isoformat()
                 elif typ=='category':
                     z=f.get('map',{}).get(z,z)
                     if 'levels' in f and z not in f['levels']:raise ValueError
-            except (ValueError,OverflowError):
+            except (ValueError,OverflowError,InvalidOperation):
                 note(i,k,'invalid type or level','set null')
                 z=None
-            if z is not None and typ=='number' and not f.get('min',-np.inf)<=z<=f.get('max',np.inf):
-                note(i,k,'outside dictionary range','set null')
-                z=None
             rec[k]=z
-        rawtuple=tuple(row.values())
+        rawtuple=signature(row)
         identity=tuple(rec[k] for k in key)
         if key and None in identity:
             conflicts.append(i)
             note(i,'*','incomplete key','review')
         if key and None not in identity and identity in ids:
             first=ids[identity]
-            if rawtuple!=tuple(rows[first-1].values()):
+            if rawtuple!=signature(rows[first-1]):
                 conflicts.extend([first,i])
                 note(i,'*','key conflict with '+str(first),'review')
         if key:ids.setdefault(identity,i)
@@ -277,7 +302,7 @@ def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
 def run(plan,out):
     out.mkdir(parents=True,exist_ok=False)
     r=dict(status='partial',alerts=[],jobs=[],python=platform.python_version(),numpy=np.__version__,
-           scipy=scipy.__version__,sqlite=sqlite3.sqlite_version,implementation='1.1.0')
+           scipy=scipy.__version__,sqlite=sqlite3.sqlite_version,implementation='1.2.0')
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('default')
         try:
