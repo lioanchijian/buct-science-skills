@@ -1,0 +1,56 @@
+"""Self-contained synthetic fixture. Supply a CJK-capable font plus optional fallbacks."""
+from labels import *
+import sys
+
+def example(root,fonts):
+    root=Path(root)
+    root.mkdir()
+    p={'source':'before.png','size':[780,180],'px':27,'min_px':19,'fonts':[str(Path(f).resolve()) for f in fonts],
+       'background':'white','protect':[[350,82,80,20]],'versions':{'dual':['zh','en'],'english':['en']},
+       'labels':[
+        {'id':'a','old':'TEMP','text':{'zh':'培养温度','en':'Incubation temperature'},'box':[25,26,310,128],'erase':[60,60,225,58]},
+        {'id':'b','old':'OD','text':{'zh':'光密度（600 nm）','en':'Optical density (600 nm)'},'box':[445,26,310,128],'erase':[460,60,225,58]},
+        {'id':'del','old':'obsolete','delete':True,'erase':[348,35,83,25],'box':[348,35,83,25]}]}
+    bmp=Image.new('RGB',tuple(p['size']),'white')
+    d=ImageDraw.Draw(bmp)
+    for off in [15,435]:
+        d.rounded_rectangle((off,15,off+330,165),radius=12,outline='#127591',width=3)
+    d.line((350,92,426,92),fill='#127591',width=3)
+    d.polygon([(426,92),(416,87),(416,97)],fill='#127591')
+    font=ImageFont.truetype(p['fonts'][0],18)
+    for m in p['labels']:
+        x,y=m['erase'][:2]
+        d.text((x,y),m['old'],font=font,fill='black')
+    bmp.save(root/'before.png')
+    def save():
+        (root/'plan.json').write_text(json.dumps(p,indent=2,ensure_ascii=False),encoding='utf8')
+    save()
+    result=run(root/'plan.json',root/'png')
+    assert result['versions']['dual']['outside_changed_pixels']==0
+    assert all(l['deleted'] or l['drawn']==l['expected'] for l in result['versions']['dual']['labels'])
+    assert len(result['versions']['dual']['labels'][0]['lines'])>=3
+    p['labels'][0]['text']['en']='Part A\nPart B'
+    save()
+    manual=run(root/'plan.json',root/'manual')
+    assert manual['versions']['english']['labels'][0]['drawn']['en']=='Part A\nPart B'
+    scientific='Dose 5.0 × 10⁻³ mol/L'
+    assert list(splitpoints(scientific))==[5,len(scientific)]
+    old_box=p['labels'][2]['erase']
+    p['labels'][2]['erase']=p['labels'][0]['erase']
+    save()
+    try: run(root/'plan.json',root/'bad-mask')
+    except ValueError as e: assert 'overlapping erase' in str(e)
+    else: raise AssertionError('overlapping erasures')
+    p['labels'][2]['erase']=old_box
+    p['labels'][0]['text']['en']='Incubation temperature'
+    print('PASS hard breaks, scientific number, overlapping erasure rejection')
+    p['source']='before.svg'
+    (root/'before.svg').write_text(f'<svg xmlns="{NS}" viewBox="0 0 780 180"><path d="M350 92 H426" stroke="black"/><text id="a">TEMP</text><text id="b">OD</text><text id="del">obsolete</text></svg>',encoding='utf8')
+    save()
+    run(root/'plan.json',root/'svg')
+    p['protect'].append([0,0,340,178])
+    try: solve(p,FontSet(p['fonts']),['en'])
+    except ValueError as e: assert 'cannot fit' in str(e)
+    else: raise AssertionError('missed overlap')
+    print('PNG + SVG, 2 languages, 2 versions, deletion, protected collision rejected')
+if __name__=='__main__': example(sys.argv[1],sys.argv[2:])

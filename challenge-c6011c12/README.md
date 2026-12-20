@@ -1,0 +1,43 @@
+# 系列图操作台
+
+Python 3.8+。SVG 装配只用标准库。配置 png_width 时需已安装 Inkscape 或 CairoSVG。内嵌位图只支持 PNG/JPEG。脚本按本地可信静态 SVG 设计，请先去除活动内容、外链和外部样式，图标 CSS 展开成属性。不会解释复杂 CSS、自动识别科学阶段、自动生图或推断图稿中任意区域的边界。
+
+在包目录执行以下命令。示例目录必须是尚不存在的新路径。没有渲染器时第一行附加 --svg-only，只验证 SVG。测试图为自建空胶囊和载荷胶囊的横排与竖排图。
+
+    python -B example.py sandbox
+    python -B series.py sandbox/src0.svg
+    python -B series.py sandbox/plan.json another-build
+
+示例生成完整可改的 plan.json、style.json、原稿和母件。最小 style.json 可写成
+
+```json
+{
+  "version":"1.0",
+  "assets":{"A":{"file":"empty.svg","meaning":"空胶囊"}},
+  "mapping":{"before":"A"},
+  "styles":{"body":{"font-family":"Arial","font-size":15,"fill":"#18354A"}}
+}
+```
+
+对应 plan.json 的单槽结构如下，实际使用请填入本例所有图、槽和原文。
+
+```json
+{
+  "kit":"style.json",
+  "figures":[{
+    "name":"panel",
+    "source":"original.svg",
+    "expected":{"s1":"A"},
+    "instances":{"s1":{"stage":"before","box":[38,14,64,64]}},
+    "roles":{"t1":"body"},
+    "labels":["Empty"],
+    "png_width":900
+  }]
+}
+```
+
+- source、kit 相对计划，file 相对 kit。name 不带后缀。expected 必须来自案例，键为原稿 g 的唯一 ID，值为指定母件键。box 是槽位自身坐标系的 x、y、宽、高。每个槽只放图标，不放连线、其他槽或文字。保留外层 transform。图标不得带 text。roles 是元素 ID 到样式角色的绑定，不会删除非目标 CSS。labels 是可选的文档顺序全部文字数组，保留 tspan 的实际内容与空白。源图及母件均支持 sha256 预期值。
+- 结果含每图的 SVG、可选 PNG、含母件摘要及相对路径的 kit.json、assets 目录和逐图 audit.json。保留原始素材 ID、来源、允许修改范围等自定义元数据可直接写进 kit。增补计划把 kit 指向上次生成的 kit.json，输出到新目录，确认后再交付。图片中的硬编码颜色和文字不能靠父组继承修改。
+- 交付时先按实际输出契约写 draft.json，然后运行下行，替换最后几项为全部真实相对文件名。该辅助程序只核对 case_id、常见顶层必填键和文件非空；若 contract 本身是对象型 JSON Schema 且本机有 jsonschema，会再作完整模式验证。其他结构需按案例单独验证。
+
+      python -B deliver.py /input/case.json draft.json /app/output panel.svg panel.png kit.json assets/A.svg audit.json

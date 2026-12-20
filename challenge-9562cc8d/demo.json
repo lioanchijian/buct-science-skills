@@ -1,0 +1,7 @@
+{
+  "id":"id", "group":"cohort", "x":"x", "y":"y",
+  "xlabel":"Elapsed time (min)", "ylabel":"Response (mV)",
+  "order":["A","B"], "limits":{"y":[0,null]}, "missing":{"y":["ND"]},
+  "kind":"scatter", "size_mm":[140,95], "dpi":320,
+  "title":"Response by cohort", "unit":"mV", "rule_ref":"Demo protocol, section 2"
+}

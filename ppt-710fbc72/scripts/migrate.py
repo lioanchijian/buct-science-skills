@@ -1,0 +1,233 @@
+"""Translate a provenance plan from an existing deck onto target master/layout slots."""
+from deck import *
+from collections import defaultdict
+from io import BytesIO
+
+def key(page,obj):
+    return f'{page}.{obj.shape_id}'
+
+def lookup(p):
+    return {key(i,s):s for i,sl in enumerate(p.slides,1) for s in sl.shapes}
+
+def label(s):
+    if s.has_chart:
+        return 'chart'
+    if s.has_table:
+        return 'table'
+    if hasattr(s,'image'):
+        return 'image'
+    if s.has_text_frame and s.text.strip():
+        return 'text'
+    return 'other'
+
+def suggest(start,template,out):
+    before,target=Presentation(start),Presentation(template)
+    choices=[]
+    for i,l in enumerate(layouts(target)):
+        writable=[s for s in l.placeholders if s.placeholder_format.type not in
+                  (PH.DATE,PH.FOOTER,PH.SLIDE_NUMBER,PH.TITLE,PH.CENTER_TITLE)]
+        boxes=[s for s in writable if None not in box(s)]
+        choices.append(dict(layout=i,name=l.name,master=str(l.slide_master.part.partname),
+                            slots={s.placeholder_format.idx:box(s) for s in boxes}))
+    rows=[]
+    for i,sl in enumerate(before.slides,1):
+        title=sl.shapes.title
+        items=[dict(ref=key(i,s),type=label(s),**inventory(s)) for s in sl.shapes]
+        content=[s for s in sl.shapes if (title is None or title.shape_id!=s.shape_id)
+                 and label(s)!='other']
+        def rank(l):
+            slots=sorted((w*h for x,y,w,h in l['slots'].values()),reverse=True)
+            return (len(slots)<len(content),abs(len(slots)-len(content)),-sum(slots))
+        rows.append(dict(old_page=i,title_from=key(i,title) if title is not None else None,
+                         objects=items,notes=notes(sl),candidates=sorted(choices,key=rank)[:3]))
+    write(out,dict(start_sha256=digest(start),target_sha256=digest(template),source=rows))
+    print(len(rows),'source slides,',len(choices),'layout options')
+
+def native_chart(obj):
+    c=obj.chart
+    kinds={str(getattr(__import__('pptx.enum.chart',fromlist=['XL_CHART_TYPE']).XL_CHART_TYPE,k)):k
+           for k in ('COLUMN_CLUSTERED','BAR_CLUSTERED','LINE','LINE_MARKERS')}
+    kind=kinds.get(str(c.chart_type))
+    if not kind or len(c.plots)!=1 or not c.value_axis.has_title:
+        raise ValueError('Complex chart or missing axis unit. Supply verified replacement and explain.')
+    cats=c.plots[0].categories
+    if cats.depth!=1 or len({s.name for s in c.series})!=len(c.series):
+        raise ValueError('Complex categories or duplicate series')
+    if any(n.tag in {qn('c:trendline'),qn('c:errBars'),qn('c:dispUnits'),qn('c:logBase'),qn('c:dateAx')}
+           for n in c._chartSpace.iter()):
+        raise ValueError('Statistical, logarithmic, date or display-unit chart needs verified mapping')
+    meta=describe_chart(c)
+    meta['kind']=kind
+    rows=meta['series']
+    meta['formats']={r['name']:r['number_format'] for r in rows}
+    meta['series']={r['name']:r['values'] for r in rows}
+    return meta
+
+def recover(obj,b,assets,ref):
+    mode=label(obj)
+    if mode=='text':
+        b['text']=obj.text
+    elif mode=='table':
+        if any(c.is_merge_origin or c.is_spanned for c in obj.table.iter_cells()):
+            raise ValueError('Check merged cells and rebuild from verified rows')
+        b['table']=[[c.text for c in row.cells] for row in obj.table.rows]
+    elif mode=='image':
+        if any(abs(q)>1e-5 for q in (obj.crop_left,obj.crop_right,obj.crop_top,obj.crop_bottom)):
+            raise ValueError('Source picture is cropped. Review original and supply explicit replacement.')
+        img=obj.image
+        if img.ext.lower() not in ('png','jpeg','jpg','bmp','gif','tiff','tif'):
+            raise ValueError('Unsupported picture type')
+        name=assets/(ref+'.'+img.ext)
+        name.write_bytes(img.blob)
+        b['image']=str(name.resolve())
+    elif mode=='chart':
+        b['chart']=native_chart(obj)
+    else:
+        raise ValueError('Complex/grouped object '+ref+' needs manual mapping')
+
+def styles(path):
+    groups={}
+    with zipfile.ZipFile(path) as z:
+        for k in z.namelist():
+            if re.fullmatch(r'ppt/(slideMasters|slideLayouts|theme)/[^/]+\.xml',k):
+                root=ET.fromstring(z.read(k))
+                groups[k]=hashlib.sha256(ET.tostring(root,method='c14n')).hexdigest()
+    return groups
+
+def theme(path):
+    items={}
+    with zipfile.ZipFile(path) as z:
+        for k in z.namelist():
+            if re.fullmatch(r'ppt/theme/[^/]+\.xml',k):
+                root=ET.fromstring(z.read(k))
+                items[k]=dict(fonts={n.tag.split('}')[-1]:{v.get('script') or v.tag.split('}')[-1]:v.get('typeface')
+                         for v in n if v.get('typeface')} for n in root.iter() if
+                         n.tag in (qn('a:majorFont'),qn('a:minorFont'))},
+                         colors={v.tag.split('}')[-1]:v[0].get('val') for n in root.iter(qn('a:clrScheme')) for v in n if len(v)})
+    return items
+
+def review(template,f,plan):
+    a=styles(template)
+    b=styles(f)
+    p=Presentation(f)
+    rows=[]
+    for i,(sl,pg) in enumerate(zip(p.slides,plan['pages']),1):
+        l=sl.slide_layout
+        inherited={s.placeholder_format.idx:s for s in l.placeholders}
+        shapes=[]
+        for s in sl.shapes:
+            item=dict(id=s.shape_id,pt=box(s),type=label(s),alerts=[])
+            if s.is_placeholder:
+                k=s.placeholder_format.idx
+                base=inherited.get(k)
+                item['slot']=k
+                if base is None:
+                    item['alerts'].append('slot-not-in-layout')
+                else:
+                    frame=box(base)
+                    item['slot_pt']=frame
+                    if None not in frame and None not in box(s):
+                        x,y,w,h=box(s)
+                        a0,b0,c0,d0=frame
+                        if min(x-a0,y-b0,a0+c0-x-w,b0+d0-y-h)<-1:
+                            item['alerts'].append('outside-layout-slot')
+                        item['delta_pt']=[round(r-v,2) for r,v in zip(box(s),frame)]
+            else:
+                item['alerts'].append('independent object: inspect placement')
+            if label(s)=='image':
+                iw,ih=s.image.size
+                err=round(abs((s.width/s.height)/(iw/ih)-1),5)
+                item['aspect_error']=err
+                if err>.005:
+                    item['alerts'].append('aspect ratio')
+            item['explicit_fonts']=sorted({n.get('typeface') for n in s._element.iter() if n.get('typeface')})
+            item['explicit_sizes_pt']=sorted({int(n.get('sz'))/100 for n in s._element.iter()
+                                     if n.tag in (qn('a:rPr'),qn('a:defRPr')) and n.get('sz')})
+            item['rgb_overrides']=sorted({n.get('val') for n in s._element.iter(qn('a:srgbClr')) if n.get('val')})
+            shapes.append(item)
+        rows.append(dict(page=i,master=str(l.slide_master.part.partname),layout=str(l.part.partname),
+                         layout_matches=str(l.part.partname)==str(layouts(p)[pg['layout']].part.partname),
+                         shapes=shapes))
+    return dict(changed_parts=sorted(k for k in a if a[k]!=b.get(k)),
+                added_parts=sorted(set(b)-set(a)),
+                template_theme=theme(template),pages=rows)
+
+def migrate(planfile,out,skip=False):
+    out=Path(out)
+    assets=out/'assets'
+    assets.mkdir(parents=True,exist_ok=False)
+    plan=read(planfile)
+    template=plan['template']
+    if plan['start_sha256']!=digest(plan['start']) or plan['target_sha256']!=digest(template):
+        raise ValueError('Source or template version changed. Re-scan.')
+    before=Presentation(plan['start'])
+    src=lookup(before)
+    usage=defaultdict(list)
+    seen=set()
+    for i,pg in enumerate(plan['pages'],1):
+        old=pg['old_pages']
+        if any(type(j)!=int or not 1<=j<=len(before.slides) for j in old):
+            raise ValueError('Unknown old page')
+        seen.update(old)
+        def record(ref,purpose):
+            if ref not in src or int(ref.split('.')[0]) not in old:
+                raise ValueError('Undeclared source '+ref)
+            usage[ref].append(dict(page=i,as_object=purpose))
+            return src[ref]
+        if pg.get('title_from'):
+            title=record(pg['title_from'],'title')
+            if pg.get('title',title.text)!=title.text and not pg.get('reason'):
+                raise ValueError('Explain title change')
+            pg.setdefault('title',title.text)
+        if 'notes' not in pg:
+            pg['notes']='\n'.join(notes(before.slides[j-1]) for j in old).strip()
+        for b in pg['blocks']:
+            ref=b.get('from')
+            if not ref:
+                if not b.get('reason'):
+                    raise ValueError('Explain new block')
+                continue
+            obj=record(ref,b.get('slot','free'))
+            if any(k in b for k in ('image','chart','text','table')):
+                if not b.get('reason'):
+                    raise ValueError('Explain changed content '+ref)
+            else:
+                recover(obj,b,assets,ref)
+    omitted=plan.get('omit',{})
+    unknown=set(omitted)-set(src)
+    if unknown or any(not r for r in omitted.values()) or set(omitted)&set(usage):
+        raise ValueError('Invalid omission list')
+    missing=sorted(set(src)-set(usage)-set(omitted))
+    unmapped=sorted(set(range(1,len(before.slides)+1))-seen)
+    write(out/'migration.json',dict(original=read(planfile),used=usage,unmapped_objects=missing,
+                                    unassigned_pages=unmapped))
+    write(out/'resolved.json',plan)
+    meta=build(out/'resolved.json',out,skip)
+    style=review(template,out/'talk.pptx',plan)
+    write(out/'styles.json',style)
+    meta['evidence_sha256'].update({k:digest(out/k) for k in ('styles.json','migration.json')})
+    if missing or unmapped:
+        meta['flags'].append('Unmapped original content: see migration.json')
+    if style['changed_parts']:
+        meta['flags'].append('Template parts differ: see styles.json')
+    if any(not r['layout_matches'] for r in style['pages']):
+        meta['flags'].append('Layout mismatch')
+    if any(s['alerts'] for r in style['pages'] for s in r['shapes']):
+        meta['flags'].append('Inspect geometry in styles.json')
+    write(out/'audit.json',meta)
+    print('Missing objects',missing,'unassigned pages',unmapped,'flags',meta['flags'])
+    return meta
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('cmd',choices=['scan','apply'])
+    parser.add_argument('src')
+    parser.add_argument('dest')
+    parser.add_argument('index',nargs='?')
+    opts=parser.parse_args()
+    if opts.cmd=='scan':
+        if not opts.index:
+            parser.error('scan SOURCE.pptx TARGET.pptx INDEX.json')
+        suggest(opts.src,opts.dest,opts.index)
+    else:
+        migrate(opts.src,opts.dest)

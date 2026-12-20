@@ -1,0 +1,70 @@
+"""Isolated synthetic test. No official files."""
+import tempfile
+from deck import *
+
+def fixture(d):
+    from PIL import Image
+    base=d/'demo.pptx'
+    p=Presentation()
+    p.slides.add_slide(p.slide_layouts[0]).shapes.title.text='remove this example'
+    p.save(base)
+    excerpt=d/'excerpt.txt'
+    excerpt.write_text('Trial A: blue 4 ms, red 7 ms. One run.',encoding='utf8')
+    image=d/'sample.png'
+    Image.new('RGB',(200,80),'steelblue').save(image)
+    source=dict(file=str(excerpt),loc='line 1',quote='blue 4 ms',supports='raw duration')
+    pages=[dict(role='result',title='One observed run',claim='Times are descriptive only',
+            seconds=15,notes='Compare the two durations, then ask about repeatability.',
+            sources=[source],layout=3,blocks=[
+                dict(slot=1,table=[['Group','Trial A (ms)'],['blue','4'],['red','7']],pt=17),
+                dict(slot=2,text='Trial A\nSingle run only\nSource: excerpt, line 1')]),
+           dict(role='scope',title='Only a test image',claim='No measurement from pixels',
+            seconds=10,notes='The rectangle only tests image fit.',sources=[source],
+            layout=3,blocks=[dict(slot=1,image=str(image),caption='Synthetic rectangle'),
+            dict(slot=2,chart=dict(kind='COLUMN_CLUSTERED',categories=['blue','red'],
+                                   series={'Trial A':[4,7]},unit='ms'))])]
+    plan=dict(case_id='demo',template=str(base),changes=['synthetic build'],audience='lab',
+              count=2,budget_s=30,pages=pages)
+    path=d/'demo.json'
+    write(path,plan)
+    return path
+
+def check(d):
+    path=fixture(d)
+    out=d/'run'
+    meta=build(path,out)
+    info=read(out/'pages.json')
+    assert not meta['flags'] and info[0]['sources'][0]['quote_check']=='matched'
+    p=Presentation(out/'talk.pptx')
+    assert p.slides[0].shapes.title.text=='One observed run'
+    assert p.slides[0].placeholders[1].table.cell(1,1).text=='4'
+    assert 'repeatability' in notes(p.slides[0])
+    assert p.slides[1].placeholders[2].chart.series[0].values[1]==7
+    assert info[1]['master']==info[0]['master']
+    import fitz
+    pdf=fitz.open()
+    pg=pdf.new_page()
+    pg.insert_text((60,70),'Figure 1. Example')
+    pdf.save(d/'paper.pdf')
+    pdf.close()
+    paper(d/'paper.pdf',d/'index.json')
+    crop(d/'paper.pdf',1,[30,30,200,100],d/'cut.png')
+    assert read(d/'index.json')[0]['captions']
+    src=dict(file=str(d/'paper.pdf'),page=1,loc='Fig 1',supports='demo label')
+    assert sources(dict(sources=[dict(src,quote='Figure 9')]),[])[0]['quote_check']=='check_quote'
+    for change in (dict(page=99),dict(page=0),dict(rect=[-1,0,70,25])):
+        try: sources(dict(sources=[dict(src,**change)]),[])
+        except ValueError: pass
+        else: raise AssertionError('Bad source location accepted')
+    assert sources(dict(sources=[src]),[])[0]['location_check']=='page_in_bounds'
+    print('PASS: editable table/chart, notes, layout, PDF caption, crop, quote and location checks')
+    if meta['preview']['state'] not in ('exported','unavailable'):
+        raise RuntimeError(meta['preview'])
+if __name__=='__main__':
+    if len(sys.argv)>1:
+        d=Path(sys.argv[1])
+        d.mkdir(parents=True,exist_ok=False)
+        check(d.resolve())
+    else:
+        with tempfile.TemporaryDirectory() as t:
+            check(Path(t))

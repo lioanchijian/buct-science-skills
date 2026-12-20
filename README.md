@@ -1,0 +1,35 @@
+# 北化科研技能集
+
+每道题都是一份可独立运行的 Skill。点题名看执行步骤，点「说明」看方法、示例和验证范围。每次只将所选题目的目录作为作品根目录。
+
+| 赛道 | 题目与入口 | 方法与验证 |
+|---|---|---|
+| 科研数据分析 | [科研数据清洗与处理](challenge-a0e888fa/SKILL.md) | [说明](challenge-a0e888fa/SUBMISSION.md) |
+| 科研数据分析 | [统计分析与结果解读](challenge-c0e1e220/SKILL.md) | [说明](challenge-c0e1e220/SUBMISSION.md) |
+| 科研数据分析 | [科研数据可视化](challenge-9562cc8d/SKILL.md) | [说明](challenge-9562cc8d/SUBMISSION.md) |
+| 科研数据分析 | [多步骤数据分析 Agent](agent-6aefb2fd/SKILL.md) | [说明](agent-6aefb2fd/SUBMISSION.md) |
+| 科研绘图 | [系列图的素材与风格统一](challenge-c6011c12/SKILL.md) | [说明](challenge-c6011c12/SUBMISSION.md) |
+| 科研绘图 | [文字修正与中英双语排版](challenge-f2630d48/SKILL.md) | [说明](challenge-f2630d48/SUBMISSION.md) |
+| 科研绘图 | [规范导出与文件检查](challenge-aa714625/SKILL.md) | [说明](challenge-aa714625/SUBMISSION.md) |
+| 学术 PPT | [论文转学术 PPT](ppt-c7b80f0d/SKILL.md) | [说明](ppt-c7b80f0d/SUBMISSION.md) |
+| 学术 PPT | [学术 PPT 生成与编辑](ppt-6ad93034/SKILL.md) | [说明](ppt-6ad93034/SUBMISSION.md) |
+| 学术 PPT | [学术 PPT 模板与格式适配](ppt-710fbc72/SKILL.md) | [说明](ppt-710fbc72/SUBMISSION.md) |
+
+## 试跑一份清洗工单
+
+在仓库根目录执行，输出目录需使用尚不存在的路径。
+
+```sh
+cd challenge-a0e888fa
+python -B table.py faults.csv faults.json trial
+python -B verify.py trial/audit
+python -B faultcheck.py
+```
+
+自建样例包含 24 行、96 个测量格。可从 trial/audit/ledger.csv 逐格核对原始值、单位、判定与处理依据。其他题目的依赖和操作方法见各自目录。
+
+## 使用范围
+
+仓库收录文本源码、规则、测试及合成示例。使用时应按真实工单、数据字典和输出契约配置。保留原件，检查生成的证据和可编辑文件。合成测试与公开样例的结果仅用于本地验证，不能据此推算赛方分数。
+
+数据清洗的旧版保留在 [research-table-audit](https://github.com/lioanchijian/research-table-audit)。本仓库的改进版单独维护。

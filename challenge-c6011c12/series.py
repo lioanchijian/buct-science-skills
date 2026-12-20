@@ -1,0 +1,223 @@
+"""Apply an explicit, reusable asset map to ID-addressable SVGs. Python >=3.8."""
+import argparse, base64, copy, hashlib, json, math, os, re, shutil, subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+NS = 'http://www.w3.org/2000/svg'
+LINK = 'http://www.w3.org/1999/xlink'
+ET.register_namespace('', NS)
+ET.register_namespace('xlink', LINK)
+def tag(name): return '{'+NS+'}'+name
+def sha(data): return hashlib.sha256(data).hexdigest()
+def require(ok, why):
+    if not ok: raise ValueError(why)
+def save(path, data):
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False)+'\n',encoding='utf-8')
+def read(path): return json.loads(path.read_text(encoding='utf-8-sig'))
+LOCAL_URL=re.compile(r'''url\(\s*(?P<q>["']?)#(?P<id>[^)"'\s]+)(?P=q)\s*\)''',re.I)
+def check_urls(v):
+    if not v: return
+    rest=LOCAL_URL.sub('',v)
+    require(not re.search(r'''@import|url\s*\(''',rest,re.I),'non-local CSS url')
+
+def parse(data):
+    require(b'<!ENTITY' not in data.upper(), 'entities unsupported')
+    s=ET.fromstring(data)
+    require(s.tag==tag('svg'), 'expected SVG namespace')
+    for e in s.iter():
+        require(e.tag not in [tag('script'),tag('foreignObject')],'active content')
+        if e.tag==tag('style'): check_urls(e.text)
+        for k,v in e.attrib.items():
+            require(not k.lower().startswith('on'),'event handler')
+            if k.split('}')[-1]=='href':
+                require(v.startswith(('#','data:image/png;base64,','data:image/jpeg;base64,')),'inline local resources first')
+            else: check_urls(v)
+    table={}
+    for e in s.iter():
+        if 'id' in e.attrib:
+            i=e.attrib['id']
+            require(i not in table,'duplicate id '+i)
+            table[i]=e
+    return s,table
+def inspect_svg(data):
+    s,t=parse(data)
+    return {'sha256':sha(data),'canvas':[s.get(k) for k in ('width','height','viewBox')],
+            'ids':{i:[e.tag.split('}')[-1],e.get('transform'),''.join(e.itertext()).strip()[:120]] for i,e in t.items()},
+            'labels':[''.join(e.itertext()) for e in s.iter(tag('text'))]}
+def asset_svg(data,prefix):
+    root,ids=parse(data)
+    require(root.find('.//'+tag('style')) is None,'inline icon CSS first')
+    if 'viewBox' not in root.attrib:
+        wh=[float(root.get(k,'0').replace('px','')) for k in ('width','height')]
+        require(min(wh)>0,'asset needs viewBox')
+        root.set('viewBox','0 0 %g %g'%tuple(wh))
+    bounds=[float(s) for s in root.get('viewBox').replace(',',' ').split()]
+    require(len(bounds)==4 and all(map(math.isfinite,bounds)) and min(bounds[2:])>0,'asset has invalid viewBox')
+    # A standalone SVG starts with black paint and no stroke. Reset inherited
+    # presentation values at the boundary but retain every explicit asset choice.
+    defaults={'fill':'#000000','stroke':'none','color':'#000000','fill-opacity':'1',
+        'stroke-opacity':'1','stroke-width':'1','stroke-linecap':'butt','stroke-linejoin':'miter',
+        'stroke-dasharray':'none','stroke-dashoffset':'0','fill-rule':'nonzero','clip-rule':'nonzero',
+        'marker-start':'none','marker-mid':'none','marker-end':'none','visibility':'visible',
+        'stop-opacity':'1','stop-color':'#000000'}
+    for k,v in defaults.items(): root.attrib.setdefault(k,v)
+    def local(identifier):
+        require(identifier in ids,'missing asset reference '+identifier)
+        return prefix+identifier
+    for e in root.iter():
+        for k,v in list(e.attrib.items()):
+            if k=='id': v=prefix+v
+            elif k.split('}')[-1]=='href' and v.startswith('#'): v='#'+local(v[1:])
+            elif k in ['aria-labelledby','aria-describedby']: v=' '.join(prefix+x for x in v.split())
+            else: v=LOCAL_URL.sub(lambda m:'url(#'+local(m['id'])+')',v)
+            e.set(k,v)
+    return root
+
+def visible_slot(slot,parents):
+    e=slot
+    while e is not None:
+        values=dict(e.attrib)
+        for rule in e.get('style','').split(';'):
+            k,_,v=rule.partition(':')
+            if k.strip(): values[k.strip().lower()]=v.strip().lower()
+        require(e.tag not in (tag('defs'),tag('symbol'),tag('mask'),tag('clipPath')),'slot outside drawing')
+        require(values.get('display')!='none' and values.get('visibility') not in ('hidden','collapse'),
+                'hidden slot or ancestor '+slot.get('id'))
+        require(values.get('opacity','1').strip()=='100%' or float(values.get('opacity','1'))==1.,
+                'group opacity would alter asset '+slot.get('id'))
+        for key in ('mask','clip-path','filter'):
+            require(values.get(key,'none')=='none','check group effect '+key+' at '+slot.get('id'))
+        e=parents.get(e)
+ALLOWED=set('fill stroke stroke-width stroke-dasharray stroke-linecap stroke-linejoin font-family font-size font-weight font-style letter-spacing color opacity fill-opacity stroke-opacity'.split())
+def style(e,attrs):
+    require(attrs and set(attrs)<=ALLOWED, 'invalid style key or empty style')
+    old=[t for t in e.get('style','').split(';') if t.strip() and t.partition(':')[0].strip() not in attrs]
+    for k,v in attrs.items():
+        v=str(v)
+        require(not re.search(r'[;{}]|url\s*\(',v,re.I),'use literal style values')
+        e.set(k,v)
+        old.append(k+':'+v)
+    e.set('style',';'.join(old))
+def mount(slot,box,path,code):
+    require(slot.tag==tag('g'), 'use an isolated g as the replaceable art slot')
+    require(not list(slot.iter(tag('text'))),'move labels outside slot first')
+    require(len(box)==4 and all(math.isfinite(v) for v in box) and min(box[2:])>0,'invalid local box')
+    data=path.read_bytes()
+    if path.suffix.lower()=='.svg': icon=asset_svg(data,code)
+    else:
+        mime='png' if data.startswith(b'\x89PNG\r\n\x1a\n') else 'jpeg' if data.startswith(b'\xff\xd8') else ''
+        require(mime,'expected SVG/PNG/JPEG')
+        icon=ET.Element(tag('image'),{'{'+LINK+'}href':'data:image/'+mime+';base64,'+base64.b64encode(data).decode()})
+    for k,v in zip(['x','y','width','height'],box): icon.set(k,str(v))
+    icon.set('preserveAspectRatio','xMidYMid meet')
+    for e in list(slot): slot.remove(e)
+    slot.append(icon)
+def frozen(tree,slots,styles,terms):
+    tree=copy.deepcopy(tree)
+    for e in tree.iter():
+        i=e.get('id')
+        if i in terms: e.text=None
+        if i in slots:
+            for x in list(e): e.remove(x)
+        if i in styles:
+            for k in list(styles[i])+['style']: e.attrib.pop(k,None)
+    return sha(ET.tostring(tree))
+def preview(svg,png,width):
+    if shutil.which('inkscape'):
+        cmd=['inkscape',str(svg),'--export-filename='+str(png),'--export-width='+str(width)]
+        subprocess.run(cmd,check=True,timeout=90)
+        engine='inkscape'
+    else:
+        import cairosvg
+        cairosvg.svg2png(bytestring=svg.read_bytes(),write_to=str(png),output_width=width)
+        engine='cairosvg'
+    b=png.read_bytes()
+    require(b[:8]==b'\x89PNG\r\n\x1a\n' and int.from_bytes(b[16:20],'big')==width,'bad preview')
+    return [engine,width,int.from_bytes(b[20:24],'big'),sha(b)]
+def name(n):
+    require(n and re.fullmatch(r'[\w.-]+',n) and n not in ['.','..'],'unsafe name '+str(n))
+    return n
+def build(planfile,out):
+    planfile=Path(planfile).resolve()
+    plan=read(planfile)
+    base=planfile.parent
+    kitfile=(base/plan['kit']).resolve()
+    kit=read(kitfile)
+    out=Path(out)
+    require(not out.exists() or not any(out.iterdir()),'build to a fresh directory')
+    require(plan['figures'] and kit['version'],'specify version and figures')
+    assets={}
+    for key,a in kit['assets'].items():
+        p=kitfile.parent/a['file']
+        digest=sha(p.read_bytes())
+        require(a.get('sha256',digest)==digest,'asset changed '+key)
+        assets[key]=p
+        a.update(file='assets/'+name(key)+p.suffix.lower(),sha256=digest)
+    audit=[]
+    with tempfile.TemporaryDirectory() as work:
+        tmp=Path(work)
+        (tmp/'assets').mkdir()
+        for k,p in assets.items(): shutil.copyfile(p,tmp/kit['assets'][k]['file'])
+        save(tmp/'kit.json',kit)
+        for fig in plan['figures']:
+            b=(base/fig['source']).read_bytes()
+            require(fig.get('sha256',sha(b))==sha(b),'wrong source')
+            root,index=parse(b)
+            filename=name(fig['name'])
+            svg=tmp/(filename+'.svg')
+            require(not svg.exists(),'duplicate output')
+            require(set(fig['instances'])==set(fig['expected']),'object slot inventory mismatch')
+            require(len(fig['instances'])==len(fig['expected']),'duplicate slot')
+            slots=set(fig['instances'])
+            roles=fig['roles']
+            attrs={i:kit['styles'][r] for i,r in roles.items()}
+            labels=inspect_svg(b)['labels']
+            require(labels==fig.get('labels',labels),'source text mismatch')
+            terms=fig.get('terms',{})
+            protected=frozen(root,slots,attrs,terms)
+            parents={child:parent for parent in root.iter() for child in parent}
+            for i,pair in terms.items():
+                e=index[i]
+                require(e.tag in [tag('text'),tag('tspan')] and not len(e) and len(pair)==2 and e.text==pair[0] and pair[1],'wrong source term '+i)
+                e.text=pair[1]
+            approved=[''.join(e.itertext()) for e in root.iter(tag('text'))]
+            records=[]
+            for j,(i,c) in enumerate(fig['instances'].items()):
+                key=kit['mapping'][c['stage']]
+                require(key==fig['expected'][i],'stage/asset mismatch '+i)
+                require(i in index,'missing slot '+i)
+                visible_slot(index[i],parents)
+                prefix='m%d_'%j
+                while any(k.startswith(prefix) for k in index): prefix='_'+prefix
+                mount(index[i],c['box'],assets[key],prefix)
+                records.append(dict(c,slot=i,asset=key,sha256=kit['assets'][key]['sha256']))
+            for i,a in attrs.items(): style(index[i],a)
+            ET.ElementTree(root).write(svg,encoding='utf-8',xml_declaration=True)
+            data=svg.read_bytes()
+            actual,lookup=parse(data)
+            require(set(roles)|slots <= set(lookup),'target disappeared')
+            parents={child:parent for parent in actual.iter() for child in parent}
+            for i in slots:
+                visible_slot(lookup[i],parents)
+                require(len(lookup[i])==1 and lookup[i][0].tag in (tag('svg'),tag('image')),'wrong mounted object count')
+            require(frozen(actual,slots,attrs,terms)==protected,'locked structure changed')
+            require(inspect_svg(data)['labels']==approved,'text changed: assets must be label-free')
+            for i,a in attrs.items():
+                require(all(lookup[i].get(k)==str(v) for k,v in a.items()),'style mismatch')
+            record={'name':filename,'source_sha256':sha(b),'svg_sha256':sha(data),'locked_structure_sha256':protected,
+                    'instances':records,'roles':roles,'labels':approved,'terms':terms,'canvas':inspect_svg(data)['canvas']}
+            if fig.get('png_width'):
+                record['preview']=preview(svg,tmp/(filename+'.png'),int(fig['png_width']))
+            audit.append(record)
+        save(tmp/'audit.json',audit)
+        shutil.copytree(tmp,out,dirs_exist_ok=True)
+    return audit
+if __name__=='__main__':
+    p=argparse.ArgumentParser()
+    p.add_argument('file',type=Path,help='SVG to inventory, or plan.json')
+    p.add_argument('out',nargs='?')
+    a=p.parse_args()
+    if a.out:
+        print('built',len(build(a.file,a.out)),'figures')
+    else: print(json.dumps(inspect_svg(a.file.read_bytes()),ensure_ascii=False,indent=2))

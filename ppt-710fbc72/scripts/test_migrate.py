@@ -1,0 +1,61 @@
+"""Exercise the source-to-target slide lineage on two independent native files."""
+from migrate import *
+from demo import fixture
+
+def smoke(d):
+    path=fixture(d)
+    initial=read(path)
+    initial['pages'][1]['blocks'][1]['chart'].update(
+        title='Fig. 1, n = 6',x_title='Exposure (ms)',unit='Transmission (%)',
+        categories=['10','50'],series={'Trial A':[.425,.5525]},formats={'Trial A':'0.00%'},tick_format='0.00%')
+    write(path,initial)
+    build(path,d/'v1',True)
+    src=d/'v1/talk.pptx'
+    t=Presentation()
+    t.slide_width=Pt(960)
+    t.slide_height=Pt(540)
+    t.slide_layouts[3].name='Two-panel target'
+    target=d/'target.pptx'
+    t.save(target)
+    idx=d/'scan.json'
+    suggest(src,target,idx)
+    inv=read(idx)
+    plan=read(path)
+    plan.update(start=str(src),start_sha256=inv['start_sha256'],template=str(target),
+                target_sha256=inv['target_sha256'],changes=['test retarget'])
+    for i,(pg,old) in enumerate(zip(plan['pages'],inv['source']),1):
+        pg.update(old_pages=[i],title_from=old['title_from'],blocks=[],fields={'number':True,'footer':'Lab'})
+        for obj in old['objects']:
+            if obj['ref']!=pg['title_from']:
+                pg['blocks'].append({'from':obj['ref'],'slot':obj['idx'],'caption':'Synthetic test only'})
+    file=d/'retarget.json'
+    write(file,plan)
+    result=migrate(file,d/'v2',True)
+    styles=read(d/'v2/styles.json')
+    assert not styles['changed_parts']
+    assert all(v['layout_matches'] for v in styles['pages'])
+    assert not read(d/'v2/migration.json')['unmapped_objects']
+    new=Presentation(d/'v2/talk.pptx')
+    assert new.slides[0].slide_layout.name=='Two-panel target'
+    assert new.slides[0].placeholders[1].table.cell(2,1).text=='7'
+    chart=describe_chart(new.slides[1].placeholders[2].chart)
+    assert chart['series'][0]['values']==[.425,.5525] and chart['series'][0]['number_format']=='0.00%'
+    assert chart['title']=='Fig. 1, n = 6' and chart['x_title']=='Exposure (ms)' and chart['tick_format']=='0.00%'
+    print('PASS retained sample size, axis unit, tick format and numeric series format')
+    assert new.slide_width.pt==960
+    assert new.slides[1].placeholders[11].text=='Lab'
+    assert new.slides[1].placeholders[12].text=='2'
+    print('PASS: adapted table and chart, target layout name and dimensions, all source objects mapped')
+    plan['pages'][0]['blocks'].pop()
+    write(file,plan)
+    assert any('Unmapped' in msg for msg in migrate(file,d/'negative',True)['flags'])
+    print('PASS: missing source object detected')
+
+if __name__=='__main__':
+    if len(sys.argv)>1:
+        d=Path(sys.argv[1])
+        d.mkdir(parents=True,exist_ok=False)
+        smoke(d.resolve())
+    else:
+        with tempfile.TemporaryDirectory() as t:
+            smoke(Path(t))

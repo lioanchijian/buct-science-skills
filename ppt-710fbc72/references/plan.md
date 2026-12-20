@@ -1,0 +1,29 @@
+# 计划接口与故障处理 · v1.0
+
+Python 3.9–3.12。优先用环境预装模块，离线缺包时用获准的本地 wheel 仓库安装 `python -m pip install --no-index --find-links WHEELS -r requirements.txt`。依赖来自 PyPI 同名项目及其传递依赖。LibreOffice Impress 7+ 与目标语言字体来自运行环境，需能从 PATH 找到 soffice 或 libreoffice。脚本只读指定的正规 .pptx 和文档，不需要 Office 自动化、联网、账户或外部服务。只处理获准使用的材料，原图保留出处及使用限制。
+
+在 /app/work 中操作。以下为合成接口示例，使用 python-pptx 随附的默认版式，仅供熟悉参数。运行 `python -B /skills/weekly-skill/scripts/demo.py sample` 可在新目录 sample 下实际生成输入 demo.json、demo.pptx、excerpt.txt 及输出 run/。不传 sample 时用临时目录自动清理。正式运行以实际模板检查结果为准。
+
+```json
+{
+  "case_id":"demo","template":"sample/demo.pptx","audience":"课题组","budget_s":30,
+  "count":1,"changes":["初稿，保留试次限定"],
+  "pages":[{
+    "role":"结果","title":"本次试验中蓝组用时更短","claim":"仅一次观察，不能推断平均效果",
+    "seconds":20,"notes":"先说如何读两列，再问重复性。若问能否推广，说明仅做过一次。",
+    "layout":3,"blocks":[
+      {"slot":1,"table":[["组别","试次 A（ms）"],["蓝","4"],["红","7"]],"pt":18},
+      {"slot":2,"text":"只记录了一次试验\n出处：excerpt 第 1 行"}
+    ],
+    "sources":[{"file":"sample/excerpt.txt","loc":"第 1 行","quote":"blue 4 ms, red 7 ms","supports":"两组用时"}],
+    "uncertainty":["没有重复测量"]
+  }]
+}
+```
+
+- 路径按当前工作目录解析，优先用完整路径。count 为规定的精确页数，仅有上限则省去并另查。budget_s 和 seconds 以秒计，手动排练复核。layout 从 inspect 输出跨母版扁平编号，从 0 开始，slot 为该版式的 idx，区别于 shape id。标题自动占用标题槽。日期、页脚、页码通常不会被 python-pptx 自动复制；对照实际模板核查，按要求补齐。模板样页会移除，仅保留真实母版、版式和主题。样页专有装饰或字段需另行迁移，检查自定义放映和分节。
+- text 支持换行，默认沿用槽位格式。仅在允许时用 title_pt、pt 指定字号。表格为矩形二维字符串数组，保留原精度、空值符号与表头单位。原图块如 `{"slot":1,"image":"fig.png","caption":"Fig. 2a · 原图 · ms"}`，等比居中，caption 用于对象名称，**必须在可见文本中另放图注**。可编辑图表示例 `{"slot":2,"chart":{"kind":"COLUMN_CLUSTERED","categories":["蓝","红"],"series":{"试次 A":[4,7]},"unit":"ms"}}`，类别折线可用 LINE_MARKERS。不得把连续不等距的横轴当类别轴。
+- 一个槽内分栏时给该槽的每个块加 box，按左、上、宽、高四个占比，例如图 [0,0,1,0.82] 和注 [0,0.85,1,0.15]。分栏对象是按槽计算的独立形状，无法继承具体占位符样式。模板要求严格绑定时优先换可用版式。无槽时可用 abs_pt 四元组（幻灯片左上起算，单位磅）和 reason 代替 slot。无标题槽时在 blocks 中显式放置与 title 完全相同的文字。
+- 每个来源含 file、loc（精确定位）、supports，PDF 必填 page（物理页从 1 起）。quote 可选，连续短原文在 PDF、TXT、MD、JSON、CSV、TSV 中检查，忽略空白、大小写和兼容字符。失败时查看版面、公式、连字符或 OCR，而非删除证据；matched 只表示文本出现。图像、公式和统计语义须人工或视觉逐项核对。
+- 输出示例结构为 talk.pptx、plan.json、pages.json、audit.json；真实导出成功另有 talk.pdf 和 page-001.png 等。audit.json 默认 partial，保留技术记录，不能直接交作 result.json。geometry、issues、missing_text_candidates 都是待看项，重叠可能属于底纹，文本顺序与字形也会影响搜索。
+- 页图过小用 PyMuPDF 提高矩阵倍率。若只有 pdftotext，可用 -layout -f N -l N 复查原文，用 pdftoppm -png 生成页图。导出失败检查磁盘、字体、LibreOffice 版本、临时配置目录和 stderr；可用环境已有实际渲染器重试并记录命令。缺失必要模块时保存页计划和已完成的证据，逐项区分 missing、unknown 和 failed。PDF 损坏或加密请求可读副本。不要把未导出的视图宣称为已检查。

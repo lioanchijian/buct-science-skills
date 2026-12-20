@@ -1,0 +1,32 @@
+{
+  "layout": {
+    "table":"Example-S2","id":"row","keys":["group"],
+    "measurements":[
+      {"value":"amount","metric":"dose","unit_column":"unit"},
+      {"value":"lower","metric":"lower","unit":"mg/L"},
+      {"value":"upper","metric":"upper","unit":"mg/L"},
+      {"value":"n","metric":"count","unit":"trials"}
+    ]
+  },
+  "metrics":{
+    "dose":{
+      "ref":"Synthetic dictionary D1, concentration",
+      "target":"mg/L","units":{"mg/L":["1","0"],"μg/L":["0.001","0"]},
+      "min":"0","max":"10","numeric_codes":true,
+      "codes":{"-999":"sentinel","ND":"nondetect","":"missing"},
+      "missing_labels":["missing","sentinel"],
+      "repair":{
+        "ref":"Synthetic storage ticket R1",
+        "width":true,"group":",","powers":true,"footnotes":["†"],
+        "embedded_units":["mg/L","μg/L","µg/L"],"allow_embedded_only":true,
+        "unit_recode":["latin1","utf-8"]
+      }
+    },
+    "lower":{"ref":"Synthetic dictionary D2","target":"mg/L","units":{"mg/L":[1,0]},"min":"0"},
+    "upper":{"ref":"Synthetic dictionary D2","target":"mg/L","units":{"mg/L":[1,0]},"min":"0"},
+    "count":{"ref":"Synthetic dictionary D3","target":"trials","units":{"trials":[1,0]},"integer":true,"min":"0"}
+  },
+  "relations":[
+    {"id":"interval_order","ref":"Synthetic ticket R2, quarantine both reversed limits","left":"lower","op":"<=","right":"upper"}
+  ]
+}

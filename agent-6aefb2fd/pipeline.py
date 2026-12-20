@@ -1,0 +1,265 @@
+"""File-based stages with integrity checks, independent SQL reconciliation and safe replay."""
+import csv, json, sqlite3, sys, uuid, platform
+from collections import Counter
+from pathlib import Path
+from statistics import mean, median, stdev
+from math import isclose, fsum
+from contextlib import closing
+from source import read, save, sha, prepare, by_group, reconcile, fingerprint
+from draw import render, stats
+from svg_review import review
+import matplotlib, PIL, numpy
+
+
+def load(path):
+    return json.loads(path.read_text(encoding="utf8"))
+
+
+def write_table(file, rows):
+    with file.open("w", encoding="utf-8", newline="") as f:
+        wr = csv.DictWriter(f, fieldnames=list(rows[0]))
+        wr.writeheader()
+        wr.writerows(rows)
+
+
+def ingest(src, home, c, out):
+    data, info = read(src, c)
+    save(out / "snapshot.json", data)
+    save(out / "profile.json", info)
+    expected = c.get("expected_rows")
+    if expected is not None and len(data) != expected:
+        raise ValueError("unexpected input size, check release and import settings")
+    if c.get("mirror"):
+        compare=reconcile(data,c,home)
+        save(out/"comparison.json",compare)
+        if not compare["match"]:
+            raise ValueError("mirror differs, see comparison.json in incomplete directory")
+
+
+def clean(raw, c, out):
+    rows = load(raw / "snapshot.json")
+    p, log = prepare(rows, c)
+    save(out / "decisions.json", log)
+    save(out / "included.json", p)
+    write_table(out / "clean.csv", p)
+    # Use all finite raw readings as a transparent diagnostic comparator only.
+    raw_y=[]
+    for row in rows:
+        try:
+            value=float(str(row[c['y']]).replace("−","-"))
+            if numpy.isfinite(value): raw_y.append(value)
+        except (TypeError, ValueError):
+            continue
+    save(out/"sensitivity.json",dict(
+        baseline="All parseable finite responses, including numeric sentinels and repeats. Diagnostic only.",
+        raw_n=len(raw_y),raw_mean=mean(raw_y) if raw_y else None,
+        analysis_n=len(p),analysis_mean=mean(r["y"] for r in p),
+        difference=mean(r["y"] for r in p)-mean(raw_y) if raw_y else None,
+        omitted=[r["index"] for r in log if r["action"]=="exclude"]))
+    save(
+        out / "flow.json",
+        dict(
+            n_in=len(rows),
+            n_out=len(p),
+            n_excluded=len(rows) - len(p),
+            overlapping_issues=dict(Counter(reason for row in log for reason in row["issues"])),
+        ),
+    )
+
+
+def compute(cleaned, c, out):
+    series = load(cleaned / "included.json")
+    data = []
+    for name, g in by_group(series, c):
+        row = dict(group=name, **stats(g))
+        if c.get("x"):
+            xs = [p["x"] for p in g]
+            ys = [p["y"] for p in g]
+            sx, sy = mean(xs), mean(ys)
+            xx = fsum((x - sx) ** 2 for x in xs)
+            yy = fsum((y - sy) ** 2 for y in ys)
+            xy = fsum((x - sx) * (y - sy) for x, y in zip(xs, ys))
+            row["pearson_r"] = xy / (xx * yy) ** 0.5 if xx > 0 and yy > 0 else None
+            row["ols_slope"] = xy / xx if xx > 0 else None
+            row["ols_intercept"] = sy - row["ols_slope"] * sx if xx > 0 else None
+        data.append(row)
+    # Cross-check the written CSV using SQLite, independent of grouping and Python mean.
+    with closing(sqlite3.connect(":memory:")) as db, (cleaned / "clean.csv").open(
+        encoding="utf8", newline=""
+    ) as f:
+        db.execute("create table audit (i integer primary key,g text not null,v real not null)")
+        db.executemany(
+            "insert into audit values (?,?,?)",
+            [(r["index"], r["group"], r["y"]) for r in csv.DictReader(f)],
+        )
+        query = "select g,count(*),avg(v) from audit group by g order by g"
+        rows = {k: [n, m] for k, n, m in db.execute(query)}
+    for row in data:
+        n, m = rows[row["group"]]
+        if n != row["n"] or not isclose(m, row["mean"], rel_tol=1e-10, abs_tol=1e-12):
+            raise ValueError("SQL count/mean mismatch")
+    if len(data) != len(rows):
+        raise ValueError("SQL group mismatch")
+    save(out / "sql_review.json", dict(query=query, groups=rows))
+    save(out / "summary.json", data)
+    write_table(out / "summary.csv", data)
+
+
+def chart(cleaned, analysis, c, out):
+    marks = render(load(cleaned / "included.json"), c, out, load(cleaned.parent/"01_input/profile.json"))
+    review(out/"figure.svg",load(out/"marks.json"))
+    summary=load(analysis / "summary.json")
+    if len(marks)!=len(summary): raise ValueError("summary/figure group count")
+    for item, row in zip(marks, summary):
+        if item["group"] != row["group"] or any(row[k] != v for k, v in item["summary"].items()):
+            raise ValueError("summary/figure mismatch")
+
+
+def fmt(v):
+    return "NA" if v is None else format(v, ".8g")
+
+
+def report(raw, cleaned, analysis, fig, c, out):
+    info = load(raw / "profile.json")
+    flow = load(cleaned / "flow.json")
+    summaries = load(analysis / "summary.json")
+    marks = load(fig / "marks.json")
+    sensitivity=load(cleaned/"sensitivity.json")
+    compare=load(raw/"comparison.json") if (raw/"comparison.json").exists() else None
+    used = [i for g in marks["series"] for i in g["source_indices"]]
+    want = [r["index"] for r in load(cleaned / "decisions.json") if r["action"] == "keep"]
+    if sorted(used) != want or sum(g["n"] for g in summaries) != flow["n_out"]:
+        raise ValueError("population mismatch")
+    text = [
+        "# " + c.get("title", "Group analysis"),
+        "",
+        f"Source {info['source']} · SHA256 {info['sha256']}",
+        f"Input {info['n']} · eligible {len(want)} · excluded {flow['n_excluded']} · exact repeats {info['exact_repeats']}",
+        (f"Paired source check passed for {compare['mirror']['n']} rows including multiplicity."
+         if compare else "Single source. No counterpart was configured."),
+        f"Diagnostic mean over {sensitivity['raw_n']} parseable responses including flagged values = {fmt(sensitivity['raw_mean'])}. "
+        f"Mean after selection = {fmt(sensitivity['analysis_mean'])}. Change = {fmt(sensitivity['difference'])} in response units.",
+        "Rule reference: " + c.get("rule_ref", "see config.json"),
+        "Overlapping issue counts: " + json.dumps(flow["overlapping_issues"], ensure_ascii=False),
+        "",
+        c["ylabel"] + " — sample SD uses n−1. NA denotes undefined.",
+        "",
+    ]
+    for row in summaries:
+        text.append(
+            "- "
+            + str(row["group"])
+            + " — "
+            + ", ".join(k + "=" + fmt(v) for k, v in row.items() if k != "group")
+        )
+    if c.get("x"):
+        text+=["", "Predictor "+c["xlabel"]+". Slopes use response units per predictor unit."]
+    if len(summaries)>1:
+        first,second=summaries[:2]
+        text+=["",f"Observed mean difference ({first['group']} minus {second['group']}) = "
+               f"{fmt(first['mean']-second['mean'])} in response units. No hypothesis test is implied."]
+    text += [
+        "",
+        "![Measured data](../04_plot/figure.png)",
+        "",
+        (fig / "caption.txt").read_text(encoding="utf8"),
+        "Descriptive results only. No randomization, independence or causality assumed. Inspect the exclusion log for selection effects.",
+    ]
+    (out / "report.md").write_text("\n".join(text) + "\n", encoding="utf8")
+    save(
+        out / "evidence.json",
+        dict(
+            input=info,
+            sensitivity=sensitivity, comparison=compare,
+            flow=flow,
+            summary=summaries,
+            indices=want,
+            metric=c["ylabel"],
+            files=["03_analysis/summary.csv", "04_plot/figure.pdf", "02_clean/decisions.json"],
+        ),
+    )
+
+
+def run(src, cfg, root):
+    cfg_hash = sha(cfg)
+    c = json.loads(cfg.read_text(encoding="utf-8-sig"))
+    signature = root / "run.json"
+    if signature.exists() and load(signature).get("config") != cfg_hash:
+        raise ValueError("configuration changed: use a new output root")
+    code = {k: sha(Path(__file__).with_name(k)) for k in ("pipeline.py", "draw.py", "source.py","svg_review.py")}
+    mirror=cfg.parent/c["mirror"]["path"] if c.get("mirror") else None
+    identity = dict(
+        data=fingerprint(src,c),
+        name=src.name,
+        config=cfg_hash,
+        code=code,
+        python=platform.python_version(),
+        matplotlib=matplotlib.__version__,
+        pillow=PIL.__version__,
+        sqlite=sqlite3.sqlite_version, numpy=numpy.__version__,
+        mirror=fingerprint(mirror,c["mirror"]) if mirror else None,
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    if signature.exists() and load(signature) != identity:
+        raise ValueError("input, rule, environment or code changed: use a new output root")
+    if not signature.exists():
+        if any(root.iterdir()):
+            raise ValueError("choose empty directory")
+        save(signature, identity)
+        save(root / "config.json", c)
+    if load(root / "config.json") != c:
+        raise ValueError("configuration snapshot changed")
+    raw, cl, an, fig, rep = [
+        root / n for n in ["01_input", "02_clean", "03_analysis", "04_plot", "05_report"]
+    ]
+    stages = [
+        (raw, ingest, [src,cfg.parent]),
+        (cl, clean, [raw]),
+        (an, compute, [cl]),
+        (fig, chart, [cl, an]),
+        (rep, report, [raw, cl, an, fig]),
+    ]
+    events = []
+
+    def hashes(path):
+        return {p.name: sha(p) for p in sorted(path.iterdir()) if p.name != "checkpoint.json"}
+
+    def unchanged():
+        if (cfg_hash != sha(cfg) or fingerprint(src,c) != identity["data"] or
+                (mirror and fingerprint(mirror,c["mirror"]) != identity["mirror"])):
+            raise ValueError("input changed during execution; use a new output root")
+
+    for dest, fn, args in stages:
+        tmp = root / ("." + dest.name + "-" + uuid.uuid4().hex)
+        try:
+            deps={a.name:sha(a/"checkpoint.json") for a in args if a in (raw,cl,an,fig)}
+            if dest.exists():
+                if load(dest / "checkpoint.json") != {"dependencies":deps,"files":hashes(dest)}:
+                    raise ValueError("checkpoint drift, use clean root")
+                action = "verified-reuse"
+            else:
+                tmp.mkdir()
+                fn(*args, c, tmp)
+                if dest == raw:
+                    if (load(tmp/"profile.json")["sha256"] != identity["data"] or
+                        (mirror and load(tmp/"comparison.json")["mirror"]["sha256"] != identity["mirror"])):
+                        raise ValueError("input changed during ingestion")
+                unchanged()
+                save(tmp / "checkpoint.json", {"dependencies":deps,"files":hashes(tmp)})
+                tmp.rename(dest)
+                action = "computed"
+            if dest == rep and action == "verified-reuse":
+                unchanged()
+            events.append(dict(stage=dest.name, state=action))
+        except Exception as exc:
+            events.append(
+                dict(stage=dest.name, state="failed", error=str(exc), incomplete_dir=tmp.name)
+            )
+            save(root / "state.json", events)
+            raise
+        save(root / "state.json", events)
+    print(", ".join(e["stage"] + " " + e["state"] for e in events))
+
+
+if __name__ == "__main__":
+    run(*map(Path, sys.argv[1:]))

@@ -1,0 +1,53 @@
+---
+name: revise-academic-slides
+description: 对已有学术 PPTX 按页和对象执行可回退的精确修订，也可据论文与模板新建演示稿。用于数表纠错、图表替换、换受众、讲稿调整、版本对比和导出检查。
+---
+
+# 学术演示稿的可回退编辑
+
+## 运行准备
+
+先读 /input/case.json、实际 task.md 和可用的 environment/resources.yaml，列全输入并打开原始材料。锁定 case_id、output_contract、提交路径、受众、语言、演讲时长、页数、必保信息、模板及软件版本。题面优先于示例，文件名和领域标签不能当科学证据。用 64 次请求和 900 秒上限规划，争取前半程写出可复跑的初稿，留出两轮检查时间。详细字段和修复见 [计划接口](references/plan.md)。
+
+```sh
+mkdir -p /app/work /app/output
+cd /app/work
+S=/skills/weekly-skill/scripts
+# 将下列示例路径替换为实际文件，跨 shell 重新设置 S
+python -B "$S/deck.py" inspect /input/template.pptx layout.json
+python -B "$S/deck.py" paper /input/paper.pdf paper.json
+# 可选，真实 PDF 物理页号及裁框 x0 y0 x1 y1，单位 pt
+python -B "$S/deck.py" crop /input/paper.pdf fig.png 3 50 72 520 380
+```
+
+inspect 读取所有母版与原稿，paper 按页抽全文、图表标题候选及图像边界。逐页通读，另查补充材料、表格、脚注与修订说明。旋转页、多栏、扫描页先看原页图，必要时用已有 OCR 并复核。无 PDF 就用提供的真实数据、行列、段落或页号定位。
+
+## 按工作单选择路径
+
+1. **已有稿件先建基线。** 打开原稿并将修订要求分解到页码、对象、旧值、期望值、依据和原因，登记禁止改动的对象与板式。先查授权修订表与论文版本，冲突时保留双方出处、时间、适用范围，标明未决。局部内容更新用 [定点编辑接口](references/edit.md)，直接在原稿副本上编辑。读稿后再写 edit.json。
+   
+```sh
+python -B "$S/edit.py" scan original.pptx original.json
+python -B "$S/edit.py" edit edit.json v1
+```
+
+2. **新建或获准重编。** 根据受众压缩背景，把问题、设计、最有鉴别力的结果、失败边界与结论串起来。每页一个可由证据支持的短标题和一个阅读动作。领域同行说明模型与对照，跨学科评审先解释测量指标，再说明效应量和局限。结尾回应开篇。按照实际页数和时长安排，逐页讲稿包含如何读图、质疑与过渡。使用 [计划接口](references/plan.md) 对应真实模板的母版、版式和槽位，输出 plan.json。
+
+```sh
+python -B "$S/deck.py" build plan.json v1
+# 有前一稿时比较
+python -B "$S/edit.py" diff original.pptx v1/talk.pptx v1/diff.json
+```
+
+3. **改一处就找出所有依赖。** 搜索旧数值和同义指标，逐一确认摘要、图轴、表头、误差定义、正文、脚注、备注及结论是否同步。严守授权编辑范围，相同数字可能不是同一指标。实测、示意、推断及第三方结果分开，原精度、单位、分母、样本量、基线和条件都不能丢。来源逐项给原文件、页、图表号及面板、行列或段落。无原数值时引用完整原图，严禁从像素臆造曲线。删除或弱化无法支持的说法并记录。
+4. **回归。** 查 audit 的 unexpected_pages、flags 与 diff，按页核对锁定项及所有受影响的标题、注释、图表和讲稿。修订记录写明轮次、原稿摘要、改动的科学理由、影响范围和回退版本。检查每轮实际渲染，未指令修改的页面出现意外变化时先回退再重试。
+
+## 按实际契约整理初稿
+
+除 case.json，查阅材料清单与 slide-workorder.json，辨认真实目标模板和起始稿，核实工作模式、页数与证据保全规则。执行 `python -B "$S/stage.py" /input/case.json v1 /app/output` 会校验案例与版本摘要，生成 presentation.pptx、成功导出时的 presentation.pdf 和页图、映射与 result.json 初稿。使用空目录暂存。重跑时另建目录，保留上一版与审阅记录，只交本版已核对的文件。对照具体契约补齐新增字段、嵌套类型、路径、变更与偏差结论，不能以 null 或 partial 草稿冒充最终成品。仅当实物与证据均通过才按契约更新最终状态。
+
+## 导出、复核与交付
+
+1. 运行edit 或 build时使用全新版本目录。保存各轮 plan 和改动原因。尽早将可用稿和初步 result.json 放到 /app/output，继续在工作区改版。结果中明示当前未完成项，定稿只保留与最新版对应的预览和映射，旧稿留在 work。
+2. 对比 pages.json 的几何、槽位、讲稿与 sources，核查 audit.json 的 flags 和 preview。逐页打开实际 PNG，对照原页或原图，检查裁切、遮挡、缺字、上下标、图例、长行、留白、页脚与对齐。对照 extract 的字体与字号、页数、图像数、文字缺失候选。小于要求先删冗词、换布局或在限额内拆页，不用缩成小字掩盖问题。修复后重新导出，逐页记录页码、偏差、动作、复核状态与残余风险。没有视觉工具时明确区分文本比对与目视检查。不要凭程序通过宣称放映或跨软件一致。
+3. 逐字段照抄 case.json 中 output_contract 的**键名与层级**，填实际内容，保留原 case_id。契约带路径或文件名时遵守并同步修正引用。补齐主结果、来源、状态、不确定性、版本和变更；契约严格时将扩展审计单独存放。检查 JSON 可解析、引用文件在输出目录、页数时长与图号一一一致。缺材料、无法判断、执行失败分别标明影响页及补救。没有对照时不报告增益。

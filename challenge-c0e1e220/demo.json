@@ -1,0 +1,64 @@
+{
+  "case_id": "synthetic-lab",
+  "evidence": "Example dictionary in README.md §演示",
+  "design": "Independent units. Row duplicates verified by unit ID. Mean difference A minus B is primary.",
+  "source": {
+    "path": "demo.csv"
+  },
+  "key": [
+    "unit"
+  ],
+  "duplicates": "drop_by_key",
+  "missing": [
+    "",
+    "NA"
+  ],
+  "max_loss": 0.3,
+  "fields": {
+    "unit": {
+      "type": "text"
+    },
+    "batch": {
+      "type": "category",
+      "levels": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    "reading": {
+      "type": "number",
+      "unit": "mg/L",
+      "min": 0,
+      "max": 100
+    },
+    "day": {
+      "type": "date",
+      "format": "%Y-%m-%d"
+    }
+  },
+  "seed": 2718,
+  "alpha": 0.05,
+  "bootstrap": 500,
+  "jobs": [
+    {
+      "y": "reading",
+      "group": "batch",
+      "order": [
+        "A",
+        "B"
+      ],
+      "test": "welch"
+    },
+    {
+      "y": "reading",
+      "group": "batch",
+      "order": [
+        "A",
+        "B",
+        "C"
+      ],
+      "test": "rank"
+    }
+  ]
+}

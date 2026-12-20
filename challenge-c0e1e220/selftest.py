@@ -1,0 +1,95 @@
+"""Local integration tests. No network or participant data needed."""
+import json, sqlite3, tempfile, csv, math, sys
+from pathlib import Path
+import numpy as np
+from scipy import stats
+from run import run
+from inference import groups, paired, association, cliff, holm
+from inspect_case import sha
+
+def test():
+    root=Path(__file__).resolve().parent
+    rng=np.random.default_rng(558)
+    with tempfile.TemporaryDirectory() as folder:
+        d=Path(folder)
+        plan=json.loads((root/'demo.json').read_text(encoding='utf8'))
+        plan['source']['path']=str(root/'demo.csv')
+        with (root/'demo.csv').open(encoding='utf8') as f:
+            reader=csv.DictReader(f)
+            rows=list(reader)
+        con=sqlite3.connect(d/'lab.sqlite')
+        con.execute('CREATE TABLE lab(unit TEXT,batch TEXT, reading REAL, day TEXT)')
+        con.executemany("insert into lab values (?,?,?,?)",
+                        [(r['unit'],r['batch'],None if r['reading']=='NA' else float(r['reading']),r['day']) for r in reversed(rows)])
+        con.commit()
+        plan['mirror']={'path':'lab.sqlite','table':'lab','map':{k:k for k in plan['fields']}}
+        def trial(target):
+            (d/'plan.json').write_text(json.dumps(plan),encoding='utf8')
+            return run(d/'plan.json',d/target)
+        r=trial('good')
+        assert r['status']=='computed',r['alerts']
+        assert r['n_raw']==18 and r['n_clean']==17 and r['comparison']['match']
+        u,v=r['jobs']
+        assert u['n_used']==10 and u['missing']==[7] and u['descriptive'][0]['mean']==4
+        z=u['result']
+        assert z['stat']==-2 and z['df']==8 and z['se']==1 and z['estimate']==-2
+        assert abs(z['p']-.080516237957)<1.e-10 and abs(z['holm']-2*z['p'])<1.e-10
+        assert np.allclose(z['ci'],[-4.306004135,.306004135])
+        assert v['flags'][2]['records']==[18] and v['sensitivity_n']==[5,5,5]
+        assert len(v['result']['pairwise'])==3
+        assert all(sha(d/'good'/k)==h for k,h in json.loads((d/'good'/'manifest.json').read_text()).items())
+        assert (d/'good'/'plot_01.png').read_bytes()[:4]==b'\x89PNG'
+        assert 'Holm' in (d/'good'/'report.md').read_text(encoding='utf8')
+        rr=run(d/'good'/'replay.json',d/'replay')
+        assert rr['jobs']==r['jobs']
+        print('PASS nominal, dictionary, SQLite row multiset, exclusions, IQR, Holm, interval, PNG, manifest, replay')
+        con.execute('UPDATE lab SET reading = 100 WHERE unit = "01"')
+        con.commit()
+        con.close()
+        plan['jobs']=plan['jobs'][:1]
+        bad=trial('changed')
+        assert bad['status']=='partial' and bad['comparison']['only_source']['n']==1 and 'result' not in bad['jobs'][0]
+        plan['mirror']['table']='absent'
+        assert trial('missing_table')['status']=='failed'
+        del plan['mirror']
+        plan['fields']['reading']['unit']='?'
+        assert trial('unknown_unit')['status']=='partial'
+        plan['fields']['reading']['unit']='mg/L'
+        plan['max_loss']=.01
+        assert 'loss' in trial('missing')['jobs'][0]['error']
+        plan['key']=['day']
+        assert trial('conflict')['key_review']
+        print('PASS mirror conflict, missing table, unknown unit, high loss, duplicate key conflict')
+        print('Demo-only untreated A reading mean with duplicated unit =',np.mean([float(i['reading']) for i in rows if i['batch']=='A' and i['reading']!='NA']))
+    x=np.array([3.,5.,8.,10.,13.,25.])
+    y=np.array([7.,8.,5.,8.,9.,12.])
+    q=np.array([1.,9.,7.,3.,1.,4.])
+    a,b=.05,200
+    for mode in ['welch','pooled']:
+        result=groups([x,y],['x','y'],mode,a,b,rng)
+        t,p=stats.ttest_ind(x,y,equal_var=(mode=='pooled'))
+        assert np.allclose([result['stat'],result['p']],[t,p])
+        result=groups([x,y,q],['x','y','q'],mode,a,b,rng)
+        if mode=='pooled': assert np.allclose([result['stat'],result['p']],stats.f_oneway(x,y,q))
+        else:
+            w=1/np.array([stats.sem(t)**2 for t in (x,y,q)])
+            m=np.array([i.mean() for i in (x,y,q)])
+            between=sum(w[i]*w[j]*(m[i]-m[j])**2 for i,j in [(0,1),(1,2),(0,2)])/sum(w)
+            den=sum((1-v/sum(w))**2/5 for v in w)
+            assert np.isclose(result['stat'],between/2/(1+den/4))
+    assert np.isclose(cliff(x,y),np.mean(np.sign(x[:,None]-y)))
+    assert np.isclose(paired(x,y,a,b,rng)['stat'],stats.ttest_1samp(x-y,0)[0])
+    assert np.isclose(association(x,y,a,b,rng,'pearson')['estimate'],np.corrcoef(x,y)[0,1])
+    assert np.isclose(association(x,y,a,b,rng,'spearman')['estimate'],np.corrcoef(stats.rankdata(x),stats.rankdata(y))[0,1])
+    for method in ['pearson','spearman']:
+        perfect=association(x,2*x-1,a,b,rng,method)
+        assert perfect['p'] is None and perfect['limitation']
+    for arg in [np.array([5.]),np.ones(5)]:
+        try:groups([x,arg],['x','y'],'welch',a,b,rng)
+        except ValueError:continue
+        raise AssertionError('insufficient or constant group accepted')
+    h=[{'p':p} for p in (.04,.03,.001)]
+    holm(h)
+    assert np.allclose([v['holm'] for v in h],[.06,.06,.003])
+    print('PASS Welch / pooled t and F, paired t, Cliff, correlations, constant and short groups, Holm')
+if __name__=="__main__":test()

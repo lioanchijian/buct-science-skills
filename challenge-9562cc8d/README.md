@@ -1,0 +1,29 @@
+# 可回查的科研图
+
+    python -B draw.py demo.csv demo.json demo-out
+    python -B verify.py demo.csv demo-out
+
+预期示例为 PASS scatter 8 record links。查看 figure.png、figure.pdf、figure.svg 和 gray.png。marks.json 按系列链接记录、对应 x/y 和统计量；interval 按 Q1、中位数、Q3 给出三位置；ecdf 在最小值处增加零起点。rows.json 保留每行处理原因，manifest.json 给出摘要，caption.txt 给出基础图注。可编辑源为原表、配置、draw.py 与 source.py。verify.py 用于交付前复核。保持所有文件相对路径，迁移到新环境时核对字体版本和 PDF。图注须补充本案出处、筛选与结论。
+
+## 环境与输入
+
+使用 Python 3.9+、Matplotlib 3.5+、Pillow、兼容的 NumPy。自测使用 Matplotlib 3.5.1。无网络请求，不依赖私有文件。依赖缺失时在隔离环境运行 `python -m pip install matplotlib pillow`。直接在包根目录运行，输出目录使用新的路径。所有 demo 均为自制样例，测试入口 `python -B check.py`。
+
+CSV 要有唯一表头，默认 UTF-8 兼容 BOM，encoding 和 delimiter 可改。要读 SQLite，把输入换成数据库路径并在配置增补 table 实际表名，仅以只读模式打开。默认读取整张表，未规定 SQL 顺序时必须用稳定的业务 ID 对照，不能假定跨次扫描顺序。复杂视图先按声明的业务键导出并保存 SQL 与哈希。
+
+| 配置 | 语义 |
+|---|---|
+| y、x | y 必填，x 用于双变量。填原表的真实列名 |
+| id、group、order | 原始编号、类别列和类别顺序。未设 id 时用本次逻辑行号。编号不参与数值转换 |
+| missing、limits | 按 x 或 y 指定额外缺失字符串及含端点上下界，null 表示无限制。空白和非有限值自动标记 |
+| dedup_exact | 默认 false，开启时只去掉字段完全相同的后续记录 |
+| xlabel、ylabel、title | 轴标需含实际单位，title 可省略 |
+| kind | scatter 关系图，line 有序折线，ecdf 累积分布，interval 中位数及四分位区间 |
+| font、size_mm、dpi | 已安装的完整字体名、宽高毫米数与至少 300 的像素密度 |
+| rule_ref | 字典、工单或实验方案的真实出处 |
+
+## 解释边界
+
+示例规程第二节规定 ND 缺失，负响应不在合法域内，数值 0 合法。11 行有 8 行进入分析，其中 A 和 B 各 4 行。另 3 行保留在决策日志。相同的负值记录仍分别归档。缺失或越界处理需要实际工单确认。每个配置只回答一个问题，分布图和区间图不需要 x，请删去不参与筛选的字段。数据不会自动插补或自动改变单位。无序组别超出 5 个时需分面；有序折线存在相同横坐标时需先明确聚合方式；单点组没有样本标准差。不支持直接解析二进制工作簿、复杂科学记数单位或复合表头。
+
+在结果变化时保留旧输入及映射版本，增加边界样例后复测。不要将日志中的原始行公开。实际交付需按数据许可脱敏。

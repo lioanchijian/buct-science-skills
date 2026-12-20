@@ -1,0 +1,95 @@
+"""Build the human-readable audit from the saved numbers, with denominators."""
+import json
+from pathlib import Path
+
+
+def fmt(x):
+    if x is None:
+        return "未定义"
+    if isinstance(x,list):
+        return "["+"，".join(fmt(t) for t in x)+"]"
+    return f"{x:.7g}"
+
+
+def prob(p):
+    if p is None: return "未报告"
+    if p==0: return "低于当前数值计算精度"
+    return fmt(p)
+
+
+def contrast(z,level):
+    order=z.get('order',[])
+    direction="，组序为 "+"、".join(map(str,order)) if order else ""
+    lines=[f"- {z['test']}{direction}。统计量 {fmt(z.get('stat'))}"]
+    if z.get('df') is not None: lines[0]+="，自由度 "+fmt(z['df'])
+    lines[0]+=f"，双侧或总体检验 p {prob(z.get('p'))}。"
+    if "holm" in z:
+        lines.append(f"- 同族 {z['family_size']} 项，Holm 校正 p {prob(z['holm'])}。")
+    effect=z['effect']
+    point=z['estimate']
+    note=f"- {effect} 为 {fmt(point)}"
+    if len(order)==2 and ('mean_diff' in effect or effect=='Cliff_delta'):
+        note+="，方向按前组相对后组定义"
+    if z.get('ci') is not None:
+        note+=f"，{level} 区间 {fmt(z['ci'])}"
+    if z.get('bootstrap'):
+        b=z['bootstrap']
+        note+=f"，重采样 {b['valid']}/{b['draws']} 次有效，百分位法 {level} 区间 {fmt(b['ci'])}"
+    lines.append(note+"。")
+    if 'hedges_g' in z:
+        lines.append(f"- Hedges g 为 {fmt(z['hedges_g'])}，重采样区间 {fmt(z['g_bootstrap']['ci'])}。")
+    if z.get('OLS'):
+        o=z['OLS']
+        lines.append(f"- 含截距线性拟合。斜率 {fmt(o['slope'])}，区间 {fmt(o['slope_ci'])}，"
+                     f"截距 {fmt(o['intercept'])}，R² {fmt(o['R2'])}，残差均方根 {fmt(o['residual_rms'])}。")
+    if z.get("limitation"): lines.append("- "+z['limitation'])
+    return lines
+
+
+def write_report(folder):
+    folder=Path(folder)
+    r=json.loads((folder/"analysis.json").read_text(encoding="utf8"))
+    level=f"{100*(1-r['alpha']):g}%"
+    lines=["# "+str(r["case_id"])+" 统计核对稿","",
+           f"执行状态为 {r['status']}。原始 {r['n_raw']} 行，排除重复 {r['excluded_duplicates']} 行，"
+           f"清洗后 {r['n_clean']} 行。每个分析使用自己的有效分母。","",
+           "研究设计依据 "+str(r["plan"]["design"]),"","字段依据 "+str(r["plan"]["evidence"])]
+    if r.get('comparison'):
+        c=r['comparison']
+        lines+=["",f"按 {len(c['fields'])} 个映射字段逐行比对并计入重复次数。"
+               f"仅主表出现 {c['only_source']['n']} 次，仅对照表出现 {c['only_mirror']['n']} 次。"
+               f"未比字段为 {c['unmapped_source']} 和 {c['unmapped_mirror']}。"]
+    if r["alerts"]: lines+=["","## 需复核"]+["- "+t for t in r["alerts"]]
+    for j in r["jobs"]:
+        spec=j["spec"]
+        lines+=["",f"## 分析 {j['index']} · {j.get('unit',spec.get('y','待核字段'))}",""]
+        if "n_used" in j:
+            lines+=[f"纳入 {j['n_used']} 行。组别范围外 {len(j['outside'])} 行，缺字段或无效 {len(j['missing'])} 行，未配对 {len(j['unpaired'])} 行。"]
+        if 'x_unit' in j:
+            lines+=["自变量为 "+j['x_unit']+"。斜率按响应单位除以自变量单位解释。"]
+        for group,d in zip(j.get("order",[]),j.get("descriptive",[])):
+            lines.append(f"- {group} 的 n={d['n']}，均值 {fmt(d.get('mean'))}，样本标准差 {fmt(d.get('sd'))}，"
+                         f"中位数 {fmt(d.get('median'))}，四分位数 {fmt([d.get('q1'),d.get('q3')])}。")
+        if j.get("error"): lines.append("此项推断已暂停。"+j['error'])
+        if j.get("result"):
+            z=j["result"]
+            lines+=contrast(z,level)
+            if z.get('pairwise'):
+                lines+=["","组间比较在本次总体检验内单独使用 Holm 校正。"]
+                for row in z['pairwise']: lines+=contrast(row,level)
+            if z.get('holm') is not None:
+                passes=z["holm"]<r["alpha"]
+                conclusion="在声明的假设下，数据与零假设不相容" if passes else "当前数据不足以拒绝零假设，仍可能存在有意义的差异"
+                lines+=["",f"以预设 α={fmt(r['alpha'])} 判断，{conclusion}。"]
+        if 'sensitivity_without_flags' in j:
+            z=j['sensitivity_without_flags']
+            lines+=["",f"主结果保留离群标记。去掉标记后各数组长度为 {j['sensitivity_n']}，"
+                    f"{z['effect']} 变为 {fmt(z['estimate'])}。该重算只用于检查敏感性。"]
+        if 'sensitivity_error' in j: lines+=["敏感性重算受限。"+j["sensitivity_error"]]
+        if j.get('sql_check',{}).get('passed'): lines+=["已用 SQLite 复核纳入数、均值与适用的样本方差。"]
+        plot=f"plot_{j['index']:02d}.png"
+        if (folder/plot).is_file(): lines+=["",f"![分析 {j['index']}]({plot})"]
+    lines+=["","## 解读边界","",
+            "区间按单项给出。校正后的 p 值只回答声明的假设族问题。独立性、量纲、实际意义和混杂变量需结合设计核查。相关关系不能单独支持因果推断。",
+            "逐行定位见 events.csv、clean.csv 与 analysis.json 的 jobs.used。保留完整精度、规则和随机种子供复跑。"]
+    (folder/"report.md").write_text("\n".join(lines)+"\n",encoding="utf8")
