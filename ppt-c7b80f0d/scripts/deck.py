@@ -1,5 +1,5 @@
 """Editable talk compiler, v1.0. Run with -B. See references/plan.md."""
-import argparse, collections.abc, hashlib, json, re, shutil, subprocess, sys, tempfile
+import argparse, collections.abc, hashlib, json, math, re, shutil, subprocess, sys, tempfile
 import time, zipfile, unicodedata
 import os
 from pathlib import Path
@@ -272,6 +272,27 @@ def annotate(sl,page,rows):
     refs='\n'.join(Path(s['file']).name+' · '+s['loc'] for s in rows)
     sl.notes_slide.notes_text_frame.text=txt+'\n\n'+refs
 
+def text_capacity(s):
+    if not s.has_text_frame or not s.text_frame.text.strip():
+        return None
+    w,h=s.width.pt,s.height.pt
+    if h<=0:
+        return None
+    sizes=[int(n.get('sz'))/100 for n in s._element.iter()
+           if n.tag in (qn('a:rPr'),qn('a:defRPr')) and n.get('sz')]
+    size=sizes[0] if sizes else 18.0
+    per=max(1.0,w-14.4)/size
+    lines=0
+    for para in s.text_frame.paragraphs:
+        text=para.text
+        if not text.strip():
+            lines+=1
+            continue
+        em=sum(1.0 if ord(ch)>0x2E7F else 0.55 for ch in text)
+        lines+=max(1,math.ceil(em/per))
+    need=lines*size*1.2+7.2
+    return round(need/h,3)
+
 def geometry(sl,p):
     alerts=[]
     used=[]
@@ -283,12 +304,20 @@ def geometry(sl,p):
         x,y,w,h=rect
         if min(x,y)<-1 or x+w>p.slide_width.pt+1 or y+h>p.slide_height.pt+1 or min(w,h)<=0:
             alerts.append([s.shape_id,'outside canvas'])
+        ratio=text_capacity(s)
+        if ratio is not None and ratio>1.08:
+            alerts.append([s.shape_id,'text overflow risk',ratio])
         for j,a,b,c,d in used:
             area=max(0,min(x+w,a+c)-max(x,a))*max(0,min(y+h,b+d)-max(y,b))
-            if area>.03*min(w*h,c*d):
-                alerts.append([s.shape_id,j,'check overlap'])
+            if area>.03*min(w*h,c*d) and area>1:
+                alerts.append([s.shape_id,j,'check overlap',round(area,2)])
         used.append((s.shape_id,x,y,w,h))
     return alerts
+
+def style_hashes(path):
+    with zipfile.ZipFile(path) as z:
+        return {k:hashlib.sha256(ET.tostring(ET.fromstring(z.read(k)),method='c14n')).hexdigest()
+                for k in z.namelist() if re.fullmatch(r'ppt/(slideMasters|slideLayouts|theme)/[^/]+\.xml',k)}
 
 def render(src,folder,p):
     if os.environ.get('SLIDE_RENDERER')=='powerpoint':
@@ -389,6 +418,12 @@ def build(planfile,output,skip=False):
         flags.append('page count')
     if sum(e['seconds'] for e in index)>plan['budget_s']:
         flags.append('time budget')
+    before,after=style_hashes(template),style_hashes(src)
+    changed_styles=sorted(k for k in before if before[k]!=after.get(k))
+    template_parts=dict(changed=changed_styles,added=sorted(set(after)-set(before)),
+                        original_unchanged=not changed_styles)
+    if changed_styles:
+        flags.append('Template parts changed: see audit.json')
     try:
         proof=dict(state='skipped') if skip else render(src,folder,p)
     except Exception as exc:
@@ -396,6 +431,7 @@ def build(planfile,output,skip=False):
     meta=dict(case_id=plan['case_id'],status='partial',audience=plan['audience'],flags=flags,
               template=template,template_sha256=digest(template),artifact='talk.pptx',
               sha256=digest(src),page_map='pages.json',preview=proof,changes=plan['changes'],
+              template_parts=template_parts,
               evidence_sha256={k:digest(folder/k) for k in ('plan.json','pages.json')},
               uncertainty=['Review all pages, scientific claims and output_contract before finalizing'],
               python=sys.version.split()[0],pptx=pptx.__version__,elapsed_s=round(time.monotonic()-start,2))

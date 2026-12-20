@@ -1,9 +1,9 @@
-"""Cell-level audit engine 2.2. Python 3.9+, standard library."""
-import csv, json, sys, re, hashlib, unicodedata, shutil
+"""Cell-level audit engine 2.3. Python 3.9+, standard library."""
+import csv, io, json, sys, re, hashlib, unicodedata, shutil
 from pathlib import Path
 from decimal import Decimal as D, localcontext, Inexact, InvalidOperation
 from collections import Counter, defaultdict
-from storage import check_rule,repair,relations,code_spelling
+from storage import check_rule,repair,relations,code_spelling,decode_text
 
 def convert(v, scale, offset):
     with localcontext() as ctx:
@@ -211,7 +211,8 @@ def run(src, config, out):
         raise FileExistsError("use a fresh output directory")
     fields = "source key metric value unit".split()
     rows, groups, seen = [], defaultdict(list), set()
-    with src.open(encoding="utf-8-sig", newline="") as f:
+    text, source_encoding = decode_text(src)
+    with io.StringIO(text, newline="") as f:
         reader = csv.DictReader(f, strict=True)
         if reader.fieldnames != fields:
             raise ValueError("expected " + ",".join(fields))
@@ -322,7 +323,8 @@ def run(src, config, out):
         by_metric={k: summary(v) for k, v in by.items()},
         duplicate_key_groups=sum(len(g) > 1 for g in groups.values()),
         relation_checks=dict(Counter(e['status'] for e in events)),
-        engine='2.2',
+        engine='2.3',
+        source_encoding=source_encoding,
         empty=not log,
         python=sys.version.split()[0],
         sha256={

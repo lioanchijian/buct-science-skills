@@ -1,7 +1,8 @@
 """Map one CSV/TSV or JSON record list to ledger cells, preserving record references."""
-import csv, json, shutil, sys
+import csv, io, json, shutil, sys
 from pathlib import Path
 from audit import run, config_json, digest, unique, nonfinite
+from storage import decode_text
 
 
 def layout_fields(layout):
@@ -38,7 +39,8 @@ def layout_fields(layout):
 
 def records(path, layout):
     required=layout_fields(layout)
-    with path.open(encoding=layout.get("encoding", "utf-8-sig"), newline="") as f:
+    text,_=decode_text(path, layout.get("encoding"))
+    with io.StringIO(text, newline="") as f:
         if layout.get("format") == "json":
             obj = json.load(f, parse_int=str, parse_float=str, object_pairs_hook=unique,parse_constant=nonfinite)
             for k in layout.get("path", []):

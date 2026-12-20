@@ -1,10 +1,10 @@
 """Read-only verification. Fraction arithmetic is independent of the Decimal cleaning path."""
-import csv, json, sys, hashlib, re
+import csv, io, json, sys, hashlib, re
 from collections import Counter, defaultdict
 from fractions import Fraction as F
 from pathlib import Path
 import unicodedata
-from storage import repair, code_spelling
+from storage import repair, code_spelling, decode_text
 
 def factor(x):
     return F(str(x).strip().replace('−','-'))
@@ -154,6 +154,9 @@ def verify(p):
         check_batch(p)
         return
     def load(name):
+        if name == "cells.csv":
+            text, used = decode_text(p / name)
+            return list(csv.DictReader(io.StringIO(text, newline=""), strict=True))
         with (p / name).open(encoding="utf-8-sig", newline="") as f:
             return list(csv.DictReader(f, strict=True))
 
@@ -174,7 +177,8 @@ def verify(p):
     verify_qc(log,cfg,events)
     require(q['relation_checks']==Counter(e['status'] for e in events),'relation counts')
     require(len(raw) == len(log) == len({r["source"] for r in log}), "input coverage")
-    require(q['empty']==(not raw) and q['engine']=='2.2','version or empty status')
+    require(q['empty']==(not raw) and q['engine']=='2.3','version or empty status')
+    require(q['source_encoding']==decode_text(p/'cells.csv')[1],'source encoding')
     groups = defaultdict(list)
     metrics = defaultdict(list)
     for k in rules:

@@ -4,6 +4,27 @@ import unicodedata as ud
 from collections import defaultdict
 from decimal import Decimal
 import json
+from pathlib import Path
+
+
+def decode_text(path, encoding=None):
+    """Decode a text table (explicit encoding or BOM sniffing) and reject NULs left by bad decodes."""
+    data=Path(path).read_bytes()
+    if encoding:
+        name=encoding
+    elif data.startswith(b'\xff\xfe') or data.startswith(b'\xfe\xff'):
+        name='utf-16'
+    elif data.startswith(b'\xef\xbb\xbf'):
+        name='utf-8-sig'
+    else:
+        name='utf-8'
+    try:
+        text=data.decode(name)
+    except UnicodeDecodeError as exc:
+        raise ValueError('cannot decode '+Path(path).name+' as '+name+': '+str(exc))
+    if '\x00' in text:
+        raise ValueError('NUL character after decoding '+Path(path).name+'; check encoding and separator settings')
+    return text,name
 
 # Avoid broad NFKC, which would turn an exponent in a unit into a normal digit.
 WIDE = {ord(s)+0xFEE0:ord(s) for s in

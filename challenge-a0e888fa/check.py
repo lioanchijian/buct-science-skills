@@ -221,3 +221,19 @@ with tempfile.TemporaryDirectory() as t:
     assert (got["8"]["action"], got["8"]["qc"], got["8"]["parsed_unit"]) == ("hold", "nondetect", "μg/L"), got["8"]
     assert [s["op"] for s in json.loads(got["8"]["repairs"])] == ["recode"]
     print("PASS: letter footnote vs unit, ND keeps unit repair, grouped/power numeric sentinel")
+    u16 = folder / "utf16.csv"
+    u16.write_bytes((header + "1,A,dose,5,mg/L\n2,B,dose,10,mg/L\n").encode("utf-16"))
+    out16 = folder / "utf16-out"
+    p = subprocess.run([sys.executable, "-B", str(root / "audit.py"), str(u16), str(root / "rules.json"), str(out16)],
+                       capture_output=True)
+    assert p.returncode == 0, p.stderr
+    q16 = json.loads((out16 / "quality.json").read_text(encoding="utf8"))
+    assert q16["source_encoding"] == "utf-16" and q16["engine"] == "2.3", q16.get("source_encoding")
+    call("verify.py", out16)
+    assert [r["clean"] for r in load(out16 / "clean.csv")] == ["5", "10"]
+    nul = folder / "nul.csv"
+    nul.write_bytes(header.encode("utf8") + b"1,A,dose,1\x000,mg/L\n")
+    p = subprocess.run([sys.executable, "-B", str(root / "audit.py"), str(nul), str(root / "rules.json"), str(folder / "nul-out")],
+                       capture_output=True)
+    assert p.returncode != 0 and b"NUL" in p.stderr, p.stderr
+    print("PASS: UTF-16 BOM input detected and verified; NUL after decoding rejected")

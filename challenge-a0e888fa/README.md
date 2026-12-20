@@ -1,6 +1,6 @@
 # 科研汇总表逐格核账
 
-一份可由 Agent 调用、也可在本机直接运行的清洗工具。它将每个源测量格与规则、换算过程、最终去向关联。当前版本 2.2。原始输入保持只读，输出应指向新目录。使用 Python 3.9 以上的标准库，运行时无需联网。所有样例都是为测试编写的虚构数据。
+一份可由 Agent 调用、也可在本机直接运行的清洗工具。它将每个源测量格与规则、换算过程、最终去向关联。当前版本 2.3。原始输入保持只读，输出应指向新目录。使用 Python 3.9 以上的标准库，运行时无需联网。所有样例都是为测试编写的虚构数据。
 
 ## 先看一个比例换算
 
@@ -37,7 +37,7 @@ relations 在去重前同时比较同一行内可用的两个测量列，按 id�
 
 复制 wide.json 并按数据字典重写配置。layout.table 用稳定表名，keys 包含能区分观察的所有字段，id 是用于定位的原记录编号列。记录序号从 1 开始，指解析后的逻辑记录。aliases 只做确切匹配。每个 measurements 项提供 value 列以及 metric 和 unit。常量用 metric、unit，随行变化用 metric_column、unit_column。源单位缺报时切勿按常见量纲推测。
 
-- CSV 默认 utf-8-sig，编码可用 encoding 指定，分隔符用 delimiter 指定。TSV 使用 JSON 转义的制表符。歧义文件先检查往返解码。JSON 用 format 设为 json，path 给出到对象列表的键或索引数组。布尔及嵌套字段需先展开，JSON null 在谱系文件保留标志。数字的原始写法可回查快照。
+- CSV 默认 utf-8-sig，编码可用 encoding 指定，分隔符用 delimiter 指定。带 BOM 的 UTF-16（Excel 常见的 Unicode 文本）会被自动识别并严格解码；解码后若检出 NUL 字符立即拒绝，避免把错位解码当成数据。实际使用的编码名写入 quality.json 的 source_encoding，复核器以同一解码器重读原始 cells.csv 并核对该字段。TSV 使用 JSON 转义的制表符。歧义文件先检查往返解码。JSON 用 format 设为 json，path 给出到对象列表的键或索引数组。布尔及嵌套字段需先展开，JSON null 在谱系文件保留标志。数字的原始写法可回查快照。
 - metrics 按指标和统计量独立配置。ref 指向规则来源。目标值等于源数乘 scale 再加 offset。units 的键是允许的源单位，值为 [scale, offset]。使用十进制字符串。单位去首尾空格、做 NFC、统一微符号并保留大小写。decimal 默认小数点，可显式设为逗号。默认不处理千位分隔符。
 - codes 先按去首尾空格的字符串匹配。仅在字典允许等值表示时启用 numeric_codes。未定义的空白、删失符号和解析失败分别记录。min、max 在目标尺度检查，open_min、open_max 可排除端点，integer 要求整数，allowed 限定值集。规则缺失或未知单位不产生可用值。
 - 若已事先展开，可用 `python audit.py cells.csv rules.json trial` 再用 `python verify.py trial`。列顺序见 cells.csv，source 必须唯一，key 用可逆复合键。未经允许不要把不同统计量或批次合并。
