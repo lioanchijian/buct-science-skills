@@ -17,13 +17,26 @@ def box(b,w,h):
     return x,y,x+a,y+d
 def crosses(a,b):
     return min(a[2],b[2])>max(a[0],b[0]) and min(a[3],b[3])>max(a[1],b[1])
+STOP_AFTER_NUMBER={'in','on','at','to','of','by','or','and','the','for','as','is','was','were',
+    'are','with','from','that','this','than','not','a','an','be','can','may','per','vs','if','it'}
+LOCAL_URL=re.compile(r'url\(\s*([\"\']?)#[^)]*\)',re.I)
+
+def unit_follow(rest):
+    """A space after a number is locked only when the next token looks like a unit symbol."""
+    m=re.match(r'[^\s]+',rest)
+    if not m: return False
+    token=m.group(0).rstrip(',.;:)]}').strip()
+    if not token or token.lower() in STOP_AFTER_NUMBER: return False
+    if token[0] in '%‰°℃℉µμΩ': return True
+    return bool(re.fullmatch(r'[a-zA-Z]{1,3}(?:[/·^][a-zA-Z]{1,3})?',token))
+
 def splitpoints(t):
     left='（([【《“〈「'
     right='，。；：！？、）】》”〉」,.;:!?)]'
     # No break inside uncertainty, powers of ten or a comparison threshold.
     # Work with positions to preserve every code point, including the micro sign.
     number=r'[+−-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:[Ee][+−-]?\d+)?'
-    unit=r'(?:\s*(?:[a-zA-ZµμΩ°%℃℉Å][\wµμΩ°%℃℉Å·/⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹−^-]*))?'
+    unit=r'(?:\s*(?:[%‰°℃℉µμΩ][\wµμΩ°%℃℉·/⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹−^-]*|[a-zA-Z]{1,3}(?:[/·^][a-zA-Z]{1,3})?(?![a-zA-Z])))?'
     atomic=re.compile(r'(?:[<>≥≤≈=]\s*)?'+number+r'(?:\s*±\s*'+number+r')?(?:\s*[×·]\s*10(?:[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+|\^[+−-]?\d+))?'+unit)
     locked={i for m in atomic.finditer(t) for i in range(m.start()+1,m.end())}
     for i in range(1,len(t)):
@@ -31,8 +44,9 @@ def splitpoints(t):
         a,b=t[i-1:i+1]
         if a in left or b in right or unicodedata.combining(b) or '\xa0' in (a,b): continue
         if a==' ':
-            # Keep a number together with its unit.
-            if not re.search(r'[\d⁰¹²³⁴⁵⁶⁷⁸⁹]\s+$',t[:i]): yield i
+            # Keep a number with its unit symbol, not with an arbitrary following word.
+            locked_unit=bool(re.search(r'[\d⁰¹²³⁴⁵⁶⁷⁸⁹]\s+$',t[:i])) and unit_follow(t[i:])
+            if not locked_unit: yield i
         elif not b.isspace() and any('\u3400'<=x<='\u9fff' for x in (a,b)): yield i
     yield len(t)
 class FontSet:
@@ -227,7 +241,8 @@ def static_source(root):
                 require(v.startswith(('#','data:image/png;base64,','data:image/jpeg;base64,')),'inline SVG resources first')
         styles=[e.text or ""] if e.tag==tag('style') else []
         for text in styles+list(e.attrib.values()):
-            require(not re.search(r'@import|url\s*\(\s*(?![\x22\x27]?#)',text,re.I),
+            rest=LOCAL_URL.sub('',text)
+            require(not re.search(r'@import|url\s*\(',rest,re.I),
                     'use only local references in static SVG')
 
 def run(planfile,folder):

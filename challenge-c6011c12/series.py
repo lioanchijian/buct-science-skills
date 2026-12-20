@@ -45,7 +45,7 @@ def inspect_svg(data):
     return {'sha256':sha(data),'canvas':[s.get(k) for k in ('width','height','viewBox')],
             'ids':{i:[e.tag.split('}')[-1],e.get('transform'),''.join(e.itertext()).strip()[:120]] for i,e in t.items()},
             'labels':[''.join(e.itertext()) for e in s.iter(tag('text'))]}
-def asset_svg(data,prefix):
+def asset_svg(data,prefix,protect=()):
     root,ids=parse(data)
     require(root.find('.//'+tag('style')) is None,'inline icon CSS first')
     if 'viewBox' not in root.attrib:
@@ -72,6 +72,7 @@ def asset_svg(data,prefix):
             elif k in ['aria-labelledby','aria-describedby']: v=' '.join(prefix+x for x in v.split())
             else: v=LOCAL_URL.sub(lambda m:'url(#'+local(m['id'])+')',v)
             e.set(k,v)
+    shield(root,set(protect))
     return root
 
 def coordinates(text):
@@ -145,6 +146,57 @@ def visible_slot(slot,parents):
             require(values.get(key,'none')=='none','check group effect '+key+' at '+slot.get('id'))
         e=parents.get(e)
 ALLOWED=set('fill stroke stroke-width stroke-dasharray stroke-linecap stroke-linejoin font-family font-size font-weight font-style letter-spacing color opacity fill-opacity stroke-opacity'.split())
+PAINT_INHERIT={'fill':'#000000','fill-opacity':'1','fill-rule':'nonzero','stroke':'none',
+    'stroke-opacity':'1','stroke-width':'1','stroke-dasharray':'none','stroke-dashoffset':'0',
+    'stroke-linecap':'butt','stroke-linejoin':'miter','stroke-miterlimit':'4','visibility':'visible',
+    'color':'#000000','clip-rule':'nonzero','marker-start':'none','marker-mid':'none',
+    'marker-end':'none','paint-order':'normal'}
+PAINT_OWN={'opacity':'1','clip-path':'none','mask':'none','filter':'none',
+    'stop-color':'#000000','stop-opacity':'1'}
+PAINT_PROTECT=set(PAINT_INHERIT)|set(PAINT_OWN)
+
+def css_props(root):
+    """Collect presentation properties declared by source stylesheets."""
+    props=set()
+    for el in root.iter(tag('style')):
+        text=re.sub(r'/\*.*?\*/','',el.text or '',flags=re.S)
+        for body in re.findall(r'\{([^{}]*)\}',text):
+            for name in re.findall(r'(?:^|;)\s*([a-zA-Z-]+)\s*:',body):
+                low=name.lower()
+                if low=='all': return set(PAINT_PROTECT)
+                if low in PAINT_PROTECT: props.add(low)
+    return props
+
+def shield(icon,props):
+    """Freeze asset paint in inline declarations so source stylesheets cannot repaint it."""
+    if not props: return
+    def own_values(e):
+        vals={}
+        for part in e.get('style','').split(';'):
+            k,_,v=part.partition(':')
+            k=k.strip().lower()
+            if k: vals[k]=v.replace('!important','').strip()
+        for prop in PAINT_PROTECT:
+            if prop not in vals and prop in e.attrib: vals[prop]=e.get(prop)
+        return vals
+    def walk(e,parent):
+        own=own_values(e)
+        values={}
+        for prop in props:
+            if prop in PAINT_INHERIT:
+                values[prop]=own.get(prop,parent.get(prop,PAINT_INHERIT[prop]))
+            else:
+                values[prop]=own.get(prop,PAINT_OWN[prop])
+        kept={}
+        for part in e.get('style','').split(';'):
+            k,_,v=part.partition(':')
+            k=k.strip()
+            if k and k.lower() not in props: kept[k]=v.strip()
+        for prop in sorted(props):
+            kept[prop]=values[prop]+' !important'
+        e.set('style',';'.join(k+':'+v for k,v in kept.items()))
+        for child in e: walk(child,values)
+    walk(icon,{})
 def style(e,attrs):
     require(attrs and set(attrs)<=ALLOWED, 'invalid style key or empty style')
     # Inline declaration names are case-insensitive; drop old values so the new
@@ -156,16 +208,17 @@ def style(e,attrs):
         e.set(k,v)
         old.append(k+':'+v)
     e.set('style',';'.join(old))
-def mount(slot,box,path,code):
+def mount(slot,box,path,code,protect=()):
     require(slot.tag==tag('g'), 'use an isolated g as the replaceable art slot')
     require(not list(slot.iter(tag('text'))),'move labels outside slot first')
     require(len(box)==4 and all(math.isfinite(v) for v in box) and min(box[2:])>0,'invalid local box')
     data=path.read_bytes()
-    if path.suffix.lower()=='.svg': icon=asset_svg(data,code)
+    if path.suffix.lower()=='.svg': icon=asset_svg(data,code,protect)
     else:
         mime='png' if data.startswith(b'\x89PNG\r\n\x1a\n') else 'jpeg' if data.startswith(b'\xff\xd8') else ''
         require(mime,'expected SVG/PNG/JPEG')
         icon=ET.Element(tag('image'),{'{'+LINK+'}href':'data:image/'+mime+';base64,'+base64.b64encode(data).decode()})
+        shield(icon,set(protect))
     for k,v in zip(['x','y','width','height'],box): icon.set(k,str(v))
     icon.set('preserveAspectRatio','xMidYMid meet')
     for e in list(slot): slot.remove(e)
@@ -218,6 +271,14 @@ def prove_visible(root,instances,width):
         item["changed_pixels"]=area
     return {"status":"visible","width":width,"renderer":"CairoSVG"}
 
+def locate(primary,rel,alternates=()):
+    """Resolve a relative asset/source path beside the referrer, then in fallback folders."""
+    for root in (primary,*alternates):
+        p=Path(root)/rel
+        if p.is_file():
+            return p.resolve()
+    raise ValueError('missing file '+str(rel))
+
 def name(n):
     require(n and re.fullmatch(r'[\w.-]+',n) and n not in ['.','..'],'unsafe name '+str(n))
     return n
@@ -232,7 +293,7 @@ def build(planfile,out):
     require(plan['figures'] and kit['version'],'specify version and figures')
     assets={}
     for key,a in kit['assets'].items():
-        p=kitfile.parent/a['file']
+        p=locate(kitfile.parent,a['file'],[base])
         digest=sha(p.read_bytes())
         require(a.get('sha256',digest)==digest,'asset changed '+key)
         assets[key]=p
@@ -244,7 +305,7 @@ def build(planfile,out):
         for k,p in assets.items(): shutil.copyfile(p,tmp/kit['assets'][k]['file'])
         save(tmp/'kit.json',kit)
         for fig in plan['figures']:
-            b=(base/fig['source']).read_bytes()
+            b=locate(base,fig['source'],[kitfile.parent]).read_bytes()
             require(fig.get('sha256',sha(b))==sha(b),'wrong source')
             root,index=parse(b)
             filename=name(fig['name'])
@@ -259,6 +320,7 @@ def build(planfile,out):
             require(labels==fig.get('labels',labels),'source text mismatch')
             terms=fig.get('terms',{})
             protected=frozen(root,slots,attrs,terms)
+            protect=css_props(root)
             parents={child:parent for parent in root.iter() for child in parent}
             for i,pair in terms.items():
                 e=index[i]
@@ -274,7 +336,7 @@ def build(planfile,out):
                 page_rect=canvas_box(index[i],parents,root,c['box'])
                 prefix='m%d_'%j
                 while any(k.startswith(prefix) for k in index): prefix='_'+prefix
-                mount(index[i],c['box'],assets[key],prefix)
+                mount(index[i],c['box'],assets[key],prefix,protect)
                 records.append(dict(c,slot=i,asset=key,sha256=kit['assets'][key]['sha256'],canvas_bounds=page_rect))
             for i,a in attrs.items(): style(index[i],a)
             ET.ElementTree(root).write(svg,encoding='utf-8',xml_declaration=True)

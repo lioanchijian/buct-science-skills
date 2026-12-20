@@ -35,6 +35,17 @@ def example(root,fonts):
     assert manual['versions']['english']['labels'][0]['drawn']['en']=='Part A\nPart B'
     scientific='Dose 5.0 × 10⁻³ mol/L'
     assert list(splitpoints(scientific))==[5,len(scientific)]
+    sentence='As shown in Figure 2 shows values 12 mg and 3 runs at 20 °C.'
+    cuts=[0]+list(splitpoints(sentence))
+    segments=[sentence[a:b] for a,b in zip(cuts,cuts[1:])]
+    assert '2 ' in [x[-2:] for x in segments] and any(x.startswith('shows') for x in segments), segments
+    assert any(x.strip()=='12 mg' for x in segments) and any(x.startswith('3 ') for x in segments), segments
+    good=ET.fromstring(f'<svg xmlns="{NS}"><rect fill="url( #grad )"/></svg>')
+    static_source(good)
+    bad=ET.fromstring(f'<svg xmlns="{NS}"><rect fill="url(http://example.invalid/x#c)"/></svg>')
+    try: static_source(bad)
+    except ValueError as e: assert 'local references' in str(e)
+    else: raise AssertionError('external paint server accepted')
     old_box=p['labels'][2]['erase']
     p['labels'][2]['erase']=p['labels'][0]['erase']
     save()
@@ -43,7 +54,7 @@ def example(root,fonts):
     else: raise AssertionError('overlapping erasures')
     p['labels'][2]['erase']=old_box
     p['labels'][0]['text']['en']='Incubation temperature'
-    print('PASS hard breaks, scientific number, overlapping erasure rejection')
+    print('PASS hard breaks, scientific number, unit-aware wrapping, local URL spacing, overlapping erasure rejection')
     p['source']='before.svg'
     (root/'before.svg').write_text(f'<svg xmlns="{NS}" viewBox="0 0 780 180"><path d="M350 92 H426" stroke="black"/><text id="a">TEMP</text><text id="b">OD</text><text id="del">obsolete</text></svg>',encoding='utf8')
     save()

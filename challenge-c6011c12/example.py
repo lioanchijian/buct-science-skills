@@ -71,7 +71,26 @@ def demo(out,png=True):
     except ValueError as e: assert 'outside canvas' in str(e)
     else: raise AssertionError('off-canvas placement accepted')
     assert transformed([(1,2)],'translate(5,10) scale(3)')==[(8,16)]
+    styled=original.replace('<defs>','<style>#s1 * { fill: #ff0000; stroke: #00ff00; }</style><defs>')
+    write(fig['source'],styled)
+    build(out/'isolate.json',out/'shield')
+    frozen_slot=ET.parse(out/'shield/panel1.svg').find('.//*[@id="s1"]')[0]
+    live=[e for e in frozen_slot.iter() if e.get('style') and e is not frozen_slot]
+    assert live and all('!important' in e.get('style','') for e in live), 'stylesheet could repaint asset'
+    assert all('fill:#000000 !important' in e.get('style','') for e in live)
+    write(fig['source'],original)
+    # A kit in a subfolder may point to an asset kept beside the plan folder.
+    (out/'shared').mkdir()
+    write('shared_asset.svg', f'<svg xmlns="{NS}" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>')
+    shared=dict(kit); shared['assets']={'A':{'file':'shared_asset.svg'}}
+    save(out/'shared'/'kit.json',shared)
+    fb=dict(plan); fb['kit']='shared/kit.json'
+    fb['figures']=[dict(fig,source='src1.svg',instances={'s1':{'stage':'before','box':[38,14,64,64]}},
+                        expected={'s1':'A'},roles={})]
+    save(out/'fallback.json',fb)
+    built=build(out/'fallback.json',out/'fallback')
+    assert built[0]['instances'][0]['asset']=='A' and (out/'fallback/assets/A.svg').is_file()
     print('PASS transform order and out-of-canvas rejection')
-    print('PASS paint isolation, local clip reference, opacity rejection')
+    print('PASS paint isolation, local clip reference, opacity rejection, stylesheet paint shield')
     print('2 figures, 4 placements, incremental SVG identical, swapped stage rejected, PNG:',png)
 if __name__=='__main__': demo(sys.argv[1],'--svg-only' not in sys.argv)
