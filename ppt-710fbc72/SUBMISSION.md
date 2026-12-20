@@ -6,8 +6,8 @@
 
 ## 好作品
 
-按 SKILL.md 先扫描旧稿和新模板，再用 scripts/migrate.py 依据原页和对象标识完成迁移。记录每个旧对象的去向、已有主题与版式变化、页脚及图片比例。生成可编辑稿、讲稿、证据映射与导出复核记录。依赖和可运行示例见 references/plan.md 与 references/migration.md。
+按 SKILL.md 先扫描旧稿和新模板，再用 scripts/migrate.py 依据原页和对象标识完成迁移。记录每个旧对象的去向、已有主题与版式变化、页面尺寸、页脚及图片比例；额外报告形状矩形正面积重叠对和文字容量估算，integrity 汇总原有样式未变、尺寸一致与讲稿齐备。生成可编辑稿、讲稿、证据映射与导出复核记录。依赖和可运行示例见 references/plan.md 与 references/migration.md。
 
 ## 好效果
 
-本地 `python -B scripts/test_migrate.py` 用合成原稿迁到不同尺寸且版式改名的目标模板，核验原生表格、图表、页脚和页码；故意漏掉一个对象时触发缺项告警。自建两页演示稿已用 Microsoft PowerPoint 转换为 PDF 并逐页查看。本机未安装 LibreOffice，未测试其自动渲染分支。正式比较应固定模板、源稿和导出环境，逐页比较遗漏、越界、字体替换、返工和耗时。本作品没有正式对照数据。
+本地 `python -B scripts/test_migrate.py` 用合成原稿迁到不同尺寸且版式改名的目标模板，核验原生表格、图表、页脚和页码；干净迁移保持模板原有母版、版式、主题不变且无形状重叠，故意让两个文本框重叠时触发 Overlapping shapes 告警，故意漏掉一个对象时触发缺项告警。自建两页演示稿已用 Microsoft PowerPoint 转换为 PDF 并逐页查看。本机未安装 LibreOffice，未测试其自动渲染分支。正式比较应固定模板、源稿和导出环境，逐页比较遗漏、越界、字体替换、返工和耗时。本作品没有正式对照数据。

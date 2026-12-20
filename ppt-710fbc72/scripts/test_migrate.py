@@ -46,6 +46,21 @@ def smoke(d):
     assert new.slides[1].placeholders[11].text=='Lab'
     assert new.slides[1].placeholders[12].text=='2'
     print('PASS: adapted table and chart, target layout name and dimensions, all source objects mapped')
+    clean=read(d/'v2/styles.json')
+    assert clean['integrity']['styles_unchanged'] and clean['integrity']['size_matches']
+    assert clean['integrity']['slides']==2 and clean['integrity']['notes_present']==2
+    assert not any(r.get('collisions') for r in clean['pages'])
+    clash=read(file)
+    blocks=clash['pages'][0]['blocks']
+    textblock=next(b for b in blocks if 'from' in b and b.get('slot')==2)
+    textblock['box']=[0,0,0.5,1]
+    blocks.append(dict(textblock,box=[0.25,0,0.75,1]))
+    write(d/'clash.json',clash)
+    out=migrate(d/'clash.json',d/'clash',True)
+    st=read(d/'clash/styles.json')
+    assert any(r.get('collisions') for r in st['pages'])
+    assert any('Overlapping' in f for f in out['flags'])
+    print('PASS: clean adaptation keeps template styles and page size; overlapping placement is flagged')
     plan['pages'][0]['blocks'].pop()
     write(file,plan)
     assert any('Unmapped' in msg for msg in migrate(file,d/'negative',True)['flags'])

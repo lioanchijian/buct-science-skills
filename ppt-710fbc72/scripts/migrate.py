@@ -2,6 +2,7 @@
 from deck import *
 from collections import defaultdict
 from io import BytesIO
+import math
 
 def key(page,obj):
     return f'{page}.{obj.shape_id}'
@@ -106,9 +107,32 @@ def theme(path):
                          colors={v.tag.split('}')[-1]:v[0].get('val') for n in root.iter(qn('a:clrScheme')) for v in n if len(v)})
     return items
 
+def overlap_pt(a,b):
+    if None in a or None in b:
+        return 0.0
+    ax,ay,aw,ah=a; bx,by,bw,bh=b
+    return max(0.0,min(ax+aw,bx+bw)-max(ax,bx))*max(0.0,min(ay+ah,by+bh)-max(ay,by))
+
+def textfit(s,size):
+    w,h=s.width.pt,s.height.pt
+    usable=max(1.0,w-14.4)
+    per=usable/size
+    lines=0
+    for para in s.text_frame.paragraphs:
+        text=''.join(r.text for r in para.runs) or para.text
+        if not text.strip():
+            lines+=1
+            continue
+        em=sum(1.0 if ord(ch)>0x2E7F else 0.55 for ch in text)
+        lines+=max(1,math.ceil(em/per))
+    need=lines*size*1.2+7.2
+    return dict(estimated_lines=lines,estimated_height_pt=round(need,1),box_height_pt=round(h,1),
+                overflow_ratio=round(need/h,3) if h>0 else None)
+
 def review(template,f,plan):
     a=styles(template)
     b=styles(f)
+    tpl=Presentation(template)
     p=Presentation(f)
     rows=[]
     for i,(sl,pg) in enumerate(zip(p.slides,plan['pages']),1):
@@ -144,12 +168,35 @@ def review(template,f,plan):
             item['explicit_sizes_pt']=sorted({int(n.get('sz'))/100 for n in s._element.iter()
                                      if n.tag in (qn('a:rPr'),qn('a:defRPr')) and n.get('sz')})
             item['rgb_overrides']=sorted({n.get('val') for n in s._element.iter(qn('a:srgbClr')) if n.get('val')})
+            if label(s)=='text':
+                sizes=[int(n.get('sz'))/100 for n in s._element.iter()
+                       if n.tag in (qn('a:rPr'),qn('a:defRPr')) and n.get('sz')]
+                fit=textfit(s,sizes[0] if sizes else 18.0)
+                item['fit']=fit
+                if fit['overflow_ratio'] is not None and fit['overflow_ratio']>1.08:
+                    item['alerts'].append('text overflow risk')
             shapes.append(item)
+        collisions=[]
+        for x in range(len(shapes)):
+            for y in range(x+1,len(shapes)):
+                area=overlap_pt(shapes[x]['pt'],shapes[y]['pt'])
+                if area>0.5:
+                    collisions.append(dict(a=shapes[x]['id'],b=shapes[y]['id'],area_pt2=round(area,2)))
+                    shapes[x]['alerts'].append('overlaps shape '+str(shapes[y]['id']))
+                    shapes[y]['alerts'].append('overlaps shape '+str(shapes[x]['id']))
         rows.append(dict(page=i,master=str(l.slide_master.part.partname),layout=str(l.part.partname),
                          layout_matches=str(l.part.partname)==str(layouts(p)[pg['layout']].part.partname),
-                         shapes=shapes))
-    return dict(changed_parts=sorted(k for k in a if a[k]!=b.get(k)),
-                added_parts=sorted(set(b)-set(a)),
+                         collisions=collisions,shapes=shapes))
+    changed=sorted(k for k in a if a[k]!=b.get(k))
+    added=sorted(set(b)-set(a))
+    return dict(changed_parts=changed,
+                added_parts=added,
+                integrity=dict(styles_unchanged=not changed,
+                               page_size_template_pt=[tpl.slide_width.pt,tpl.slide_height.pt],
+                               page_size_output_pt=[p.slide_width.pt,p.slide_height.pt],
+                               size_matches=(tpl.slide_width,tpl.slide_height)==(p.slide_width,p.slide_height),
+                               slides=len(p.slides),
+                               notes_present=sum(bool(notes(sl)) for sl in p.slides)),
                 template_theme=theme(template),pages=rows)
 
 def migrate(planfile,out,skip=False):
@@ -210,8 +257,17 @@ def migrate(planfile,out,skip=False):
         meta['flags'].append('Unmapped original content: see migration.json')
     if style['changed_parts']:
         meta['flags'].append('Template parts differ: see styles.json')
+    if not style['integrity']['size_matches']:
+        meta['flags'].append('Page size differs from template')
+    if style['integrity']['notes_present']<len(plan['pages']):
+        meta['flags'].append('Some slides lack speaker notes')
     if any(not r['layout_matches'] for r in style['pages']):
         meta['flags'].append('Layout mismatch')
+    if any(r.get('collisions') for r in style['pages']):
+        meta['flags'].append('Overlapping shapes: see styles.json')
+    if any(s.get('fit') and s['fit']['overflow_ratio'] and s['fit']['overflow_ratio']>1.08
+           for r in style['pages'] for s in r['shapes']):
+        meta['flags'].append('Estimated text overflow: see styles.json')
     if any(s['alerts'] for r in style['pages'] for s in r['shapes']):
         meta['flags'].append('Inspect geometry in styles.json')
     write(out/'audit.json',meta)

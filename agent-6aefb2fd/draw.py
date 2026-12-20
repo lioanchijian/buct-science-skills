@@ -10,6 +10,7 @@ import matplotlib.pyplot as plt
 from matplotlib import font_manager
 from PIL import Image
 from source import read, save, sha, prepare, by_group, reconcile
+import charts
 
 STYLE = [
     ("#125383", "o", "-"),
@@ -42,8 +43,10 @@ def stats(g):
 
 def render(points, c, out, profile=None):
     kind = c.get("kind", "scatter" if c.get("x") else "interval")
-    if kind not in ["scatter", "line", "ecdf", "interval"]:
-        raise ValueError("choose scatter, line, ecdf or interval")
+    if kind not in ["scatter", "line", "ecdf", "interval", *charts.SIMPLE]:
+        raise ValueError("choose scatter, line, ecdf, interval, bar, box or hist")
+    if kind in charts.SIMPLE:
+        return charts.render_simple(points, c, out, profile, kind)
     groups = by_group(points, c)
     if len(groups) > len(STYLE):
         raise ValueError("facet more than five groups")

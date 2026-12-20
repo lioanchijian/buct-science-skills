@@ -3,9 +3,9 @@
     python -B pipeline.py demo.csv demo.json trial
     python -B pipeline.py demo.csv demo.json trial
 
-第一次顺序执行五个阶段。第二次显示五次 verified-reuse。示例里 05_report/report.md 汇总两组均值 3 和 5 mV，05_report/evidence.json 保存高精度数值。01_input 保存快照及字段，02_clean 保存决策与子集，03_analysis 保存统计表与独立 SQL 复查，04_plot 保存可编辑源对应的 PDF、SVG、PNG、灰度预览及坐标表。配置可用 expected_rows 断言版本行数。
+第一次顺序执行五个阶段。第二次显示五次 verified-reuse。示例里 05_report/report.md 汇总两组均值 3 和 5 mV，05_report/evidence.json 保存高精度数值和 validation 核对块。01_input 保存快照及字段，02_clean 保存决策与子集，03_analysis 保存统计表（含最小值和最大值）与独立 SQL 复查（逐组核对 n、均值、范围与两遍法方差），04_plot 保存可编辑源对应的 PDF、SVG、PNG、灰度预览及坐标表。配置可用 expected_rows 断言版本行数。
 
-每阶段在临时目录完成后再改名并记录摘要。失败时从 state.json 确认阶段，保留未完成目录，排除外部故障后重放同一命令。数据、代码、配置或主要依赖变化需用新目录。该机制检查意外变化，无法证明最初的业务口径正确。样本 SD 使用 n−1，分位数用序位 (n−1)p 的线性插值。Pearson 与含截距单变量最小二乘均按有效组内全量计算，常量自变量时返回空值。报告文件不替代正式任务要求的特定假设检验或模型。
+每阶段在临时目录完成后再改名并记录摘要。失败时从 state.json 确认阶段，保留未完成目录，排除外部故障后重放同一命令。数据、代码、配置或主要依赖变化需用新目录。该机制检查意外变化，无法证明最初的业务口径正确。样本 SD 使用 n−1，分位数用序位 (n−1)p 的线性插值。Pearson 与含截距单变量最小二乘均按有效组内全量计算，常量自变量时返回空值。报告文件不替代正式任务要求的特定假设检验或模型。条形、箱线、直方图与散点等共用同一份有效行、分组摘要和导出检查：图上每个标记都带源行索引，复核时与 summary 的 n、均值、SD、中位数和四分位对比，不一致即拒绝报告阶段。两遍法方差在读数带有很大共同偏移时仍稳定。相关热图未内置在五阶段流程中，需要时按工单另写模块并沿用相同核验。
 
 ## 环境与输入
 
@@ -20,7 +20,10 @@ CSV 要有唯一表头，默认 UTF-8 兼容 BOM，encoding 和 delimiter 可改
 | missing、limits | 按 x 或 y 指定额外缺失字符串及含端点上下界，null 表示无限制。空白和非有限值自动标记 |
 | dedup_exact | 默认 false，开启时只去掉字段完全相同的后续记录 |
 | xlabel、ylabel、title | 轴标需含实际单位，title 可省略 |
-| kind | scatter 关系图，line 有序折线，ecdf 累积分布，interval 中位数及四分位区间 |
+| kind | scatter 关系图，line 有序折线，ecdf 累积分布，interval 中位数及四分位区间，bar 分组汇总条形，box 箱线，hist 直方图 |
+| stat、error | 仅 bar：stat 取 mean/median/sum/count（默认 mean）；error 取 sd/se/ci95/none（stat 为 mean 时默认 sd，否则 none），误差线需每组至少 2 个观测 |
+| bins、density | 仅 hist：bins 取正整数或 numpy 规则名（默认 auto），density 为真时纵轴为密度 |
+| points | 仅 box，默认 true，叠加每个保留观测；false 时只显示箱与离群点 |
 | font、size_mm、dpi | 已安装的完整字体名、宽高毫米数与至少 300 的像素密度 |
 | rule_ref | 字典、工单或实验方案的真实出处 |
 

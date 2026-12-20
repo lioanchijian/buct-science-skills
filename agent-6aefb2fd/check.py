@@ -71,3 +71,15 @@ with tempfile.TemporaryDirectory() as td:
     v=m.load(home/"nullable/05_report/evidence.json")
     assert v['indices']==[1,2,3] and v["summary"][0]["mean"]==70/3
     print("PASS SQLite NULL and empty text stay distinct under exact deduplication")
+    spec=m.load(cfg)
+    spec.update(kind="bar",stat="median",error="ci95")
+    bar_cfg=home/"bar.json"
+    m.save(bar_cfg,spec)
+    m.run(src,bar_cfg,home/"bar")
+    marks=m.load(home/"bar/04_plot/marks.json")
+    ev=m.load(home/"bar/05_report/evidence.json")
+    assert marks["kind"]=="bar" and [s["value"] for s in marks["series"]]==[3,5]
+    assert all(s["error_half"] is not None for s in marks["series"])
+    assert ev["validation"]["passed"] and len(ev["summary"])==2
+    assert m.load(home/"bar/03_analysis/sql_review.json")["variance_check"]=="passed"
+    print("PASS bar chart shares the summary table, SQL range/variance checks and validation block")

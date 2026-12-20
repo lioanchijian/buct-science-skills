@@ -8,6 +8,7 @@ from contextlib import closing
 from source import read, save, sha, prepare, by_group, reconcile, fingerprint
 from draw import render, stats
 from svg_review import review
+import charts
 import matplotlib, PIL, numpy
 
 
@@ -72,9 +73,10 @@ def compute(cleaned, c, out):
     data = []
     for name, g in by_group(series, c):
         row = dict(group=name, **stats(g))
+        ys = [p["y"] for p in g]
+        row["min"], row["max"] = min(ys), max(ys)
         if c.get("x"):
             xs = [p["x"] for p in g]
-            ys = [p["y"] for p in g]
             sx, sy = mean(xs), mean(ys)
             xx = fsum((x - sx) ** 2 for x in xs)
             yy = fsum((y - sy) ** 2 for y in ys)
@@ -92,22 +94,36 @@ def compute(cleaned, c, out):
             "insert into audit values (?,?,?)",
             [(r["index"], r["group"], r["y"]) for r in csv.DictReader(f)],
         )
-        query = "select g,count(*),avg(v) from audit group by g order by g"
-        rows = {k: [n, m] for k, n, m in db.execute(query)}
+        query = "select g,count(*),avg(v),min(v),max(v) from audit group by g order by g"
+        rows = {k: [n, m, lo, hi] for k, n, m, lo, hi in db.execute(query)}
+        # Two-pass variance avoids cancellation when readings share a large offset.
+        vquery = ("select a.g,avg((a.v-b.m)*(a.v-b.m)) from audit a join "
+                  "(select g,avg(v) m from audit group by g) b on a.g=b.g group by a.g order by a.g")
+        variances = {k: v for k, v in db.execute(vquery)}
     for row in data:
-        n, m = rows[row["group"]]
+        n, m, lo, hi = rows[row["group"]]
         if n != row["n"] or not isclose(m, row["mean"], rel_tol=1e-10, abs_tol=1e-12):
             raise ValueError("SQL count/mean mismatch")
+        if lo != row["min"] or hi != row["max"]:
+            raise ValueError("SQL range mismatch")
+        if row["sd"] is not None:
+            sd_sql = (max(0.0, variances[row["group"]]) * n / (n - 1)) ** 0.5
+            if not isclose(sd_sql, row["sd"], rel_tol=1e-8, abs_tol=1e-9):
+                raise ValueError("SQL variance mismatch")
     if len(data) != len(rows):
         raise ValueError("SQL group mismatch")
-    save(out / "sql_review.json", dict(query=query, groups=rows))
+    save(out / "sql_review.json", dict(query=query, variance_query=vquery,
+                                       groups=rows, variance_check="passed"))
     save(out / "summary.json", data)
     write_table(out / "summary.csv", data)
 
 
 def chart(cleaned, analysis, c, out):
     marks = render(load(cleaned / "included.json"), c, out, load(cleaned.parent/"01_input/profile.json"))
-    review(out/"figure.svg",load(out/"marks.json"))
+    if c.get("kind") in charts.SIMPLE:
+        charts.review_svg(out/"figure.svg",load(out/"marks.json"))
+    else:
+        review(out/"figure.svg",load(out/"marks.json"))
     summary=load(analysis / "summary.json")
     if len(marks)!=len(summary): raise ValueError("summary/figure group count")
     for item, row in zip(marks, summary):
@@ -158,6 +174,9 @@ def report(raw, cleaned, analysis, fig, c, out):
         first,second=summaries[:2]
         text+=["",f"Observed mean difference ({first['group']} minus {second['group']}) = "
                f"{fmt(first['mean']-second['mean'])} in response units. No hypothesis test is implied."]
+    if c.get("kind", "scatter" if c.get("x") else "interval") in ("bar", "box", "hist"):
+        role = {"bar": "grouped bars", "box": "box plots with observations", "hist": "histograms"}
+        text += ["", "Figure type: " + role[c["kind"]] + "; summary statistics match the table above."]
     text += [
         "",
         "![Measured data](../04_plot/figure.png)",
@@ -176,6 +195,9 @@ def report(raw, cleaned, analysis, fig, c, out):
             indices=want,
             metric=c["ylabel"],
             files=["03_analysis/summary.csv", "04_plot/figure.pdf", "02_clean/decisions.json"],
+            validation=dict(passed=True, checks=["source_snapshot", "population_lineage",
+                                                 "sql_count_mean_range_variance", "figure_summary",
+                                                 "group_count"]),
         ),
     )
 
