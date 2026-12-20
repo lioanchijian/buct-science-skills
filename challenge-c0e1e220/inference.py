@@ -41,6 +41,64 @@ def boot(xs,fn,rng,b,a):
     return dict(ci=np.quantile(values,[a/2,1-a/2]) if len(values)>=.9*b else None,
                 valid=len(values),draws=b)
 
+LOO_MAX=400
+def _range(values):
+    return [min(values),max(values)] if values else None
+
+def _loo_contrast(x,y,mode,a):
+    """Recompute the two-group estimate and p without each observation in turn."""
+    m,n=len(x),len(y)
+    if m+n>LOO_MAX or m<2 or n<2:return None
+    base=float(np.mean(x)-np.mean(y))
+    est=[];pv=[]
+    for drop,keep in [(x,y),(y,x)]:
+        other=x if drop is x else y
+        sign=1 if drop is x else -1
+        for i in range(len(drop)):
+            rest=np.delete(drop,i)
+            d=sign*(np.mean(rest)-np.mean(other))
+            if mode=='rank':
+                p=s.mannwhitneyu(rest,other,alternative='two-sided',method='auto').pvalue
+            else:
+                p=s.ttest_ind(rest,other,equal_var=(mode=='pooled')).pvalue
+            est.append(float(d));pv.append(float(p))
+    return dict(estimate_range=_range(est),p_range=_range(pv),
+                p_changes_sign=bool(min(pv)<=a<max(pv)),
+                max_abs_estimate_shift=max(abs(e-base) for e in est),n_dropped=m+n)
+
+def _loo_assoc(x,y,method,cap):
+    n=len(x)
+    if n>cap or n<5:return None
+    xs=x-np.mean(x);ys=y-np.mean(y)
+    est=[];pv=[]
+    for i in range(n):
+        xi=np.delete(xs,i);yi=np.delete(ys,i)
+        if np.ptp(xi)==0 or np.ptp(yi)==0:continue
+        if method=='pearson':
+            r=float(np.corrcoef(xi,yi)[0,1])
+            if abs(r)>=1-8*np.finfo(float).eps:continue
+            dof=len(xi)-2
+            p=float(2*s.t.sf(abs(r)*np.sqrt(dof/max(1e-300,1-r*r)),dof))
+        else:
+            r,p=s.spearmanr(xi,yi)
+            r,p=float(r),float(p)
+            if abs(r)>=1-8*np.finfo(float).eps:continue
+        est.append(r);pv.append(p)
+    if not est:return None
+    return dict(estimate_range=_range(est),p_range=_range(pv),n_dropped=n)
+
+def sign_ci(k,n,a):
+    """Exact Clopper-Pearson interval for the sign proportion among non-ties."""
+    if n<1:return None
+    lo=0.0 if k==0 else float(s.beta.ppf(a/2,k,n-k+1))
+    hi=1.0 if k==n else float(s.beta.ppf(1-a/2,k+1,n-k))
+    return [lo,hi]
+
+def hl_shift(d):
+    d=np.asarray(d,dtype=float)
+    w=np.add.outer(d,d)[np.triu_indices(len(d))]/2
+    return float(np.median(w))
+
 def g(x,y):
     d=len(x)+len(y)-2
     sd=np.sqrt(((len(x)-1)*np.var(x,ddof=1)+(len(y)-1)*np.var(y,ddof=1))/d)
@@ -66,22 +124,30 @@ def epsilon(*xs):
 
 def contrast(x,y,mode,a,b,rng):
     m,n=len(x),len(y)
-    delta=np.mean(x)-np.mean(y)
+    # Subtract a shared working origin so large offsets do not erase spread.
+    origin=float(x[0])
+    x=np.asarray(x,dtype=float)-origin
+    y=np.asarray(y,dtype=float)-origin
+    delta=float(np.mean(x)-np.mean(y))
     vx,vy=x.var(ddof=1)/m,y.var(ddof=1)/n
     if mode=='rank':
         u,p=s.mannwhitneyu(x,y,alternative='two-sided',method='auto')
-        return dict(test='Mann-Whitney U',stat=u,p=p,effect='Cliff_delta',estimate=cliff(x,y),
+        result=dict(test='Mann-Whitney U',stat=float(u),p=float(p),effect='Cliff_delta',estimate=cliff(x,y),
                     bootstrap=boot([x,y],cliff,rng,b,a),mean_diff=delta)
-    if mode=='pooled':
-        df=m+n-2
-        se=np.sqrt(((m-1)*m*vx+(n-1)*n*vy)/df*(1/m+1/n))
     else:
-        df=(vx+vy)**2/(vx**2/(m-1)+vy**2/(n-1))
-        se=np.sqrt(vx+vy)
-    t=delta/se
-    return dict(test=mode+' t',stat=t,df=df,p=2*s.t.sf(abs(t),df),effect='mean_diff',
-                estimate=delta,ci=ci(delta,se,df,a),se=se,hedges_g=g(x,y),
-                g_bootstrap=boot([x,y],g,rng,b,a))
+        if mode=='pooled':
+            df=m+n-2
+            se=np.sqrt(((m-1)*m*vx+(n-1)*n*vy)/df*(1/m+1/n))
+        else:
+            df=(vx+vy)**2/(vx**2/(m-1)+vy**2/(n-1))
+            se=np.sqrt(vx+vy)
+        t=delta/se
+        result=dict(test=mode+' t',stat=float(t),df=float(df),p=float(2*s.t.sf(abs(t),df)),
+                    effect='mean_diff',estimate=delta,ci=[float(k) for k in ci(delta,se,df,a)],
+                    se=float(se),hedges_g=g(x,y),g_bootstrap=boot([x,y],g,rng,b,a))
+    loo=_loo_contrast(x,y,mode,a)
+    if loo:result['leave_one_out']=loo
+    return result
 
 def groups(xs,names,mode,a,b,rng):
     k=len(xs)
@@ -125,31 +191,58 @@ def groups(xs,names,mode,a,b,rng):
     r['pairwise']=pairs
     return r
 
-def paired(x,y,a,b,rng):
-    d=x-y
+def paired(x,y,a,b,rng,mode='t'):
+    d=np.asarray(x,dtype=float)-np.asarray(y,dtype=float)
     n=len(d)
     need(n>=2 and np.ptp(d)>0,'need >=2 nonconstant paired differences')
-    t,p=s.ttest_rel(x,y)
+    if mode=='auto':
+        risk=n<30 and (s.shapiro(d)[1]<a or abs(s.skew(d,bias=False))>2)
+        mode='rank' if risk else 't'
+    need(mode in ('t','rank'),'paired test must be t, rank or auto')
+    origin=float(d[0])
+    dd=d-origin
+    if mode=='rank':
+        nz=d[d!=0]
+        need(len(nz)>=1,'all paired differences are zero')
+        w=s.wilcoxon(nz,zero_method='wilcox',alternative='two-sided',mode='auto')
+        pos=int((nz>0).sum());neg=int((nz<0).sum())
+        sign=s.binomtest(pos,n,0.5,alternative='two-sided').pvalue
+        result=dict(test='Wilcoxon signed-rank',stat=float(w.statistic),p=float(w.pvalue),df=None,
+                    difference=describe(d,a),effect='HL_shift',
+                    estimate=hl_shift(d) if n<=500 else None,ci=None,
+                    zeros_dropped=int(n-len(nz)),
+                    sign_test=dict(positive=pos,negative=neg,proportion=pos/n,p=float(sign),n=n,
+                                   exact_ci=sign_ci(pos,n,a)),
+                    limitation='Zero differences are dropped from the rank test and remain counted in the sign test; HL shift and sign test are additive.')
+        if n<=80:
+            result['bootstrap']=boot([d],hl_shift,rng,b,a)
+        return result
+    t,p=s.ttest_1samp(dd,-origin)
     def dz(v):return v.mean()/v.std(ddof=1) if np.ptp(v)>0 else np.nan
-    return dict(test='paired t',stat=t,p=p,df=n-1,difference=describe(d,a),
-                effect='paired mean_diff',estimate=d.mean(),ci=ci(d.mean(),s.sem(d),n-1,a),
-                dz=dz(d),dz_bootstrap=boot([d],dz,rng,b,a))
+    return dict(test='paired t',stat=float(t),p=float(p),df=n-1,difference=describe(d,a),
+                effect='paired mean_diff',estimate=float(d.mean()),
+                ci=[float(k)+origin for k in ci(dd.mean(),s.sem(dd),n-1,a)],
+                dz=float(dz(dd)),dz_bootstrap=boot([dd],dz,rng,b,a))
 
 def association(x,y,a,b,rng,method):
     n=len(x)
     need(n>=4 and np.ptp(x)>0 and np.ptp(y)>0,'need >=4 complete pairs with variation')
     need(method in ['pearson','spearman'],'unknown correlation method')
     if method=='pearson':
-        r,p=s.pearsonr(x,y)
+        xs=np.asarray(x,dtype=float)-np.mean(x);ys=np.asarray(y,dtype=float)-np.mean(y)
+        r,p=s.pearsonr(xs,ys)
         boundary=abs(r)>=1-8*np.finfo(float).eps
         limits=np.tanh(np.arctanh(r)+s.norm.ppf([a/2,1-a/2])/np.sqrt(n-3)) if not boundary else None
-        fit=s.linregress(x,y)
-        residual=y-fit.intercept-fit.slope*x
-        result=dict(test='Pearson',n=n,effect='r',estimate=r,ci=limits,p=None if boundary else p,df=n-2,
-                    stat=None if boundary else r*np.sqrt((n-2)/(1-r*r)),
-                    OLS=dict(intercept=fit.intercept,slope=fit.slope,
-                             slope_ci=None if boundary else ci(fit.slope,fit.stderr,n-2,a),R2=r*r,
-                             residual_rms=np.sqrt(np.mean(residual**2)),largest_abs_residual=max(abs(residual))))
+        fit=s.linregress(xs,ys)
+        residual=ys-fit.intercept-fit.slope*xs
+        result=dict(test='Pearson',n=n,effect='r',estimate=float(r),ci=[float(k) for k in limits] if limits is not None else None,
+                    p=None if boundary else float(p),df=n-2,
+                    stat=None if boundary else float(r*np.sqrt((n-2)/(1-r*r))),
+                    OLS=dict(intercept=float(np.mean(y)-fit.slope*np.mean(x)),slope=float(fit.slope),
+                             slope_ci=None if boundary else [float(k) for k in ci(fit.slope,fit.stderr,n-2,a)],R2=float(r*r),
+                             residual_rms=float(np.sqrt(np.mean(residual**2))),largest_abs_residual=float(max(abs(residual)))))
+        loo=_loo_assoc(x,y,'pearson',LOO_MAX)
+        if loo:result['leave_one_out']=loo
         if boundary:
             result['limitation']='Perfect or numerically indistinguishable linear dependence. Review deterministic transformations. t, p and Fisher limits are not reported.'
         return result
@@ -157,8 +250,10 @@ def association(x,y,a,b,rng,method):
     def corr(i):
         if np.ptp(x[i])==0 or np.ptp(y[i])==0:return np.nan
         return np.corrcoef(s.rankdata(x[i]),s.rankdata(y[i]))[0,1]
-    result=dict(test='Spearman asymptotic',n=n,effect='rho',stat=r,estimate=r,p=p,
+    result=dict(test='Spearman asymptotic',n=n,effect='rho',stat=float(r),estimate=float(r),p=float(p),
                 bootstrap=boot([np.arange(n)],corr,rng,b,a))
+    loo=_loo_assoc(x,y,'spearman',min(LOO_MAX,250))
+    if loo:result['leave_one_out']=loo
     if abs(r)>=1-8*np.finfo(float).eps:
         result.update(p=None,limitation='Perfect rank association. Asymptotic p withheld. Check ties and design.')
     return result

@@ -91,5 +91,22 @@ def test():
     h=[{'p':p} for p in (.04,.03,.001)]
     holm(h)
     assert np.allclose([v['holm'] for v in h],[.06,.06,.003])
-    print('PASS Welch / pooled t and F, paired t, Cliff, correlations, constant and short groups, Holm')
+    # paired rank route, sign test and exact interval
+    pr=paired(x,y,a,b,rng,'rank')
+    w=stats.wilcoxon(x-y,zero_method='wilcox')
+    assert np.isclose(pr['stat'],w.statistic) and np.isclose(pr['p'],w.pvalue)
+    st=pr['sign_test']
+    assert st['positive']+st['negative']+pr['zeros_dropped']==len(x) and st['exact_ci'][0]<=st['proportion']<=st['exact_ci'][1]
+    auto=paired(x,y,a,b,rng,'auto')
+    assert auto['test'] in ('paired t','Wilcoxon signed-rank')
+    # a large shared offset must not change the mean difference or its test
+    base=groups([x,y],['x','y'],'welch',a,b,rng)
+    shifted=groups([x+1e9,y+1e9],['x','y'],'welch',a,b,rng)
+    assert np.isclose(shifted['estimate'],base['estimate'],rtol=1e-9,atol=1e-6)
+    assert np.isclose(shifted['p'],base['p'],rtol=1e-6) and base['leave_one_out']['n_dropped']==12
+    pl=paired(x+1e9,y+1e9,a,b,rng)
+    assert np.isclose(pl['estimate'],base['estimate'],rtol=1e-9,atol=1e-6)
+    lo=association(x,y,a,b,rng,'pearson')
+    assert lo['leave_one_out']['n_dropped']==6 and len(lo['leave_one_out']['estimate_range'])==2
+    print('PASS Welch / pooled t and F, paired t and rank, Cliff, correlations, shift invariance, leave-one-out, Holm')
 if __name__=="__main__":test()

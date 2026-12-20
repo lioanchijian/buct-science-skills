@@ -10,6 +10,7 @@ import matplotlib.pyplot as plt
 from matplotlib import font_manager
 from PIL import Image
 from source import read, save, sha, prepare, by_group, reconcile
+import charts
 
 STYLE = [
     ("#125383", "o", "-"),
@@ -42,8 +43,10 @@ def stats(g):
 
 def render(points, c, out, profile=None):
     kind = c.get("kind", "scatter" if c.get("x") else "interval")
-    if kind not in ["scatter", "line", "ecdf", "interval"]:
-        raise ValueError("choose scatter, line, ecdf or interval")
+    if kind not in ["scatter", "line", "ecdf", "interval", *charts.SIMPLE]:
+        raise ValueError("choose scatter, line, ecdf, interval, bar, box or hist")
+    if kind in charts.SIMPLE:
+        return charts.render_simple(points, c, out, profile, kind)
     groups = by_group(points, c)
     if len(groups) > len(STYLE):
         raise ValueError("facet more than five groups")
@@ -245,6 +248,13 @@ def run(src, config, out):
         save(out/"comparison.json",comparison)
         if not comparison["match"]:
             raise ValueError("mirror differs, see comparison.json")
+    if c.get("kind") == "heatmap":
+        save(out / "settings.json", c)
+        charts.render_heatmap(rows, c, out, meta, config.parent)
+        meta.update(kept=len(rows), excluded=0, files={p.name: sha(p) for p in sorted(out.iterdir())})
+        save(out / "manifest.json", meta)
+        print(meta["n"], meta["kept"], meta["excluded"], len(c.get("variables", [])), "heatmap variables")
+        return
     pts, log = prepare(rows, c)
     save(out / "rows.json", log)
     save(out / "settings.json", c)

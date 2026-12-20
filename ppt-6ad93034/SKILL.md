@@ -40,7 +40,7 @@ python -B "$S/edit.py" diff original.pptx v1/talk.pptx v1/diff.json
 ```
 
 3. **改一处就找出所有依赖。** 搜索旧数值和同义指标，逐一确认摘要、图轴、表头、误差定义、正文、脚注、备注及结论是否同步。严守授权编辑范围，相同数字可能不是同一指标。实测、示意、推断及第三方结果分开，原精度、单位、分母、样本量、基线和条件都不能丢。来源逐项给原文件、页、图表号及面板、行列或段落。无原数值时引用完整原图，严禁从像素臆造曲线。删除或弱化无法支持的说法并记录。
-4. **回归。** 查 audit 的 unexpected_pages、flags 与 diff，按页核对锁定项及所有受影响的标题、注释、图表和讲稿。修订记录写明轮次、原稿摘要、改动的科学理由、影响范围和回退版本。检查每轮实际渲染，未指令修改的页面出现意外变化时先回退再重试。
+4. **回归。** 查 audit 的 unexpected_pages、flags、rejected 与 diff，按页核对锁定项及所有受影响的标题、注释、图表和讲稿。单条操作旧值不符、对象不存在或备注未通过 notes_before 校验时，该条记入 rejected 与页 issues，其余有效修改仍落盘且 status 为 partial；修正后换新目录重跑。audit 的 fidelity 给出改动部件、被改页与备注页、未触及页是否逐字节一致、母版版式主题与媒体变化，用于证明零误改；出现未授权部件变化先回退。修订记录写明轮次、原稿摘要、改动的科学理由、影响范围和回退版本。检查每轮实际渲染，未指令修改的页面出现意外变化时先回退再重试。
 
 ## 按实际契约整理初稿
 
@@ -58,4 +58,4 @@ python -B "$S/edit.py" diff original.pptx v1/talk.pptx v1/diff.json
 
     python -B "$S/deliver.py" /input/case.json /app/work/final.json /app/output presentation.pptx presentation.pdf pages.json
 
-脚本核对必填键、嵌套字段、类型与文件可读性后写出 result.json。它不替代逐页视觉检查和科学复核；其余附件按契约增减。
+脚本核对必填键、嵌套字段、类型与文件可读性后写出 result.json；契约若用常见别名（如 pptx、evidence_map、speaker_notes、preview、slide_count），stage.py 会把已算好的对应值代入并在 exceptions 标明 aliased，仍需复核类型是否符合该契约。它不替代逐页视觉检查和科学复核；其余附件按契约增减。

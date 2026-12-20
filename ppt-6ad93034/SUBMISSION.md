@@ -6,8 +6,8 @@
 
 ## 好作品
 
-用 SKILL.md 区分新建和修订。scripts/edit.py 先锁定原稿摘要，按页和对象匹配原值，对文字、表格、图表、图片和备注执行局部更新，再回读逐页差异和母版变化。scripts/deck.py 可依模板从研究资料生成原生版本。依赖与示例见 references/plan.md 和 references/edit.md，运行 `python -B scripts/test_edit.py` 验证核心编辑链。
+用 SKILL.md 区分新建和修订。scripts/edit.py 先锁定原稿摘要，按页和对象匹配原值，对文字、表格、图表、图片和备注执行局部更新，再回读逐页差异和母版变化。坏操作只拒绝该条并记入 rejected，其余修改照常保存；讲稿改写可带 notes_before 旧文校验；audit 的 fidelity 按压缩包部件核对仅目标页改动、未触及页逐字节一致以及母版、版式、主题和媒体变化。scripts/deck.py 可依模板从研究资料生成原生版本。依赖与示例见 references/plan.md 和 references/edit.md，运行 `python -B scripts/test_edit.py` 与 `python -B scripts/test_partial.py` 验证核心编辑链。
 
 ## 好效果
 
-合成回归改变第一页两个对象，第二页差异为空，错误的旧值被拒绝；另检查图表、图片操作和交付契约草稿。自建两页演示稿已用 Microsoft PowerPoint 转换为 PDF 并逐页查看。本机未安装 LibreOffice，未测试其自动渲染分支。正式对照需同输入、原稿、模板和软件环境，可比较错改页数、返工轮次、来源一致性与耗时。没有正式测评数据，不能估算提升幅度。
+合成回归改变第一页两个对象，第二页差异为空，错误的旧值被拒绝；另检查图表、图片操作和交付契约草稿。部分拒绝测试在同稿混合一条有效标题修改、两条坏操作和一条过期讲稿覆盖：输出保留标题修改，rejected 记录三条，未触及页逐字节一致，被拒绝页讲稿保持原文。自建两页演示稿已用 Microsoft PowerPoint 转换为 PDF 并逐页查看。本机未安装 LibreOffice，未测试其自动渲染分支。正式对照需同输入、原稿、模板和软件环境，可比较错改页数、返工轮次、来源一致性与耗时。没有正式测评数据，不能估算提升幅度。

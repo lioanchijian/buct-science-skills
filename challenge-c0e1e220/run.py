@@ -287,8 +287,9 @@ def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
     def infer(v,b):
         if x:return association(*v,a,b,rng,j['test'])
         if pid:
-            need(j['test']=='paired','paired design requires paired test')
-            return paired(*v,a,b,rng)
+            modes={'paired':'t','paired_rank':'rank','paired_auto':'auto'}
+            need(j['test'] in modes,'paired design requires paired, paired_rank or paired_auto')
+            return paired(*v,a,b,rng,modes[j['test']])
         return groups(v,levels,j['test'],a,b,rng)
     r['result']=infer(arrays,b)
     if any(i['records'] for i in r['flags']):
@@ -302,7 +303,7 @@ def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
 def run(plan,out):
     out.mkdir(parents=True,exist_ok=False)
     r=dict(status='partial',alerts=[],jobs=[],python=platform.python_version(),numpy=np.__version__,
-           scipy=scipy.__version__,sqlite=sqlite3.sqlite_version,implementation='1.2.0')
+           scipy=scipy.__version__,sqlite=sqlite3.sqlite_version,implementation='1.3.0')
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('default')
         try:

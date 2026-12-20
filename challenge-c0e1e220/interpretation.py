@@ -42,6 +42,15 @@ def contrast(z,level):
         o=z['OLS']
         lines.append(f"- 含截距线性拟合。斜率 {fmt(o['slope'])}，区间 {fmt(o['slope_ci'])}，"
                      f"截距 {fmt(o['intercept'])}，R² {fmt(o['R2'])}，残差均方根 {fmt(o['residual_rms'])}。")
+    if z.get('sign_test') and z['sign_test'].get('p') is not None:
+        st=z['sign_test']
+        lines.append(f"- 非零差值符号检验：正 {st['positive']}、负 {st['negative']}，双侧精确 p {prob(st['p'])}，"
+                     f"符号比例 {fmt(st['proportion'])} 的精确区间 {fmt(st['exact_ci'])}；"
+                     f"另有 {z.get('zeros_dropped',0)} 个零差值未进入秩检验。")
+    if z.get('leave_one_out'):
+        o=z['leave_one_out']
+        lines.append(f"- 逐一剔除一个观测后，{effect} 范围 {fmt(o['estimate_range'])}，p 值范围 {fmt(o['p_range'])}；"
+                     "仅作影响点核查，主要推断仍用全量数据。")
     if z.get("limitation"): lines.append("- "+z['limitation'])
     return lines
 

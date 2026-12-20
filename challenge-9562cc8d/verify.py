@@ -6,14 +6,13 @@ from math import isclose, floor
 from xml.etree import ElementTree as ET
 from source import read, prepare, sha, reconcile
 from svg_review import review
+import charts
 from statistics import fmean,stdev
 
 
 def check(src, out, config=None):
     load = lambda f: json.loads((out / f).read_text(encoding="utf8"))
     m = load("manifest.json")
-    needed={"settings.json","rows.json","marks.json","figure.svg","figure.pdf","figure.png","gray.png","caption.txt"}
-    if not needed<=set(m["files"]): raise ValueError("incomplete manifest")
     for f, d in m["files"].items():
         if sha(out / f) != d:
             raise ValueError("file changed: " + f)
@@ -24,6 +23,13 @@ def check(src, out, config=None):
     rows, meta = read(src, c)
     if any(m.get(k) != v for k, v in meta.items()):
         raise ValueError("source drift")
+    files=set(m["files"])
+    common={"settings.json","marks.json","figure.svg","figure.pdf","figure.png","gray.png","caption.txt"}
+    if c.get("kind") == "heatmap":
+        if not common<=files: raise ValueError("incomplete manifest")
+        charts.verify_heatmap(src, out, config, c, m, actual)
+        return
+    if not common|{"rows.json"}<=files: raise ValueError("incomplete manifest")
     if c.get("mirror"):
         home = (config or src).parent
         if config is None and not (home / c["mirror"]["path"]).exists():
@@ -51,6 +57,7 @@ def check(src, out, config=None):
     kind = actual["kind"]
     if kind != c.get("kind", "scatter" if c.get("x") else "interval"):
         raise ValueError("kind")
+    simple = kind in charts.SIMPLE
     for i, s in enumerate(groups):
         selection = [p for p in pts if p["group"] == s["group"]]
         if kind in ["line", "ecdf"]:
@@ -63,8 +70,9 @@ def check(src, out, config=None):
             raise ValueError("wrong mark identity")
         if n != s["summary"]["n"]:
             raise ValueError("group size")
-        gaps=[j for j,p in enumerate(selection) if p.get("break_before")]
-        if s["break_before"]!=gaps: raise ValueError("wrong gap positions")
+        if not simple:
+            gaps=[j for j,p in enumerate(selection) if p.get("break_before")]
+            if s["break_before"]!=gaps: raise ValueError("wrong gap positions")
         vals=sorted(ys)
         def linear(p):
             z=(n-1)*p
@@ -77,6 +85,8 @@ def check(src, out, config=None):
             if value!=expected and (expected is None or value is None or not isclose(value,expected,rel_tol=1e-11,abs_tol=1e-12)):
                 raise ValueError("summary mismatch: "+key)
         used.extend(s["source_indices"])
+        if simple:
+            continue
         if kind == "interval":
             ys.sort()
 
@@ -99,7 +109,11 @@ def check(src, out, config=None):
                 raise ValueError("geometry mismatch: " + k)
     if Counter(used) != Counter(p["index"] for p in pts):
         raise ValueError("source coverage")
-    review(out/"figure.svg",actual)
+    if simple:
+        charts.verify_simple(actual, pts, c)
+        charts.review_svg(out / "figure.svg", actual)
+    else:
+        review(out/"figure.svg",actual)
     print("PASS", kind, len(used), "record links")
 
 

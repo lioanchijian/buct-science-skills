@@ -62,6 +62,7 @@ def stage(case,version,dest):
     if not pdf or preview['state']!='exported':
         exc.append({'render':preview['state'],'reason':preview.get('reason','Check PDF')})
     exc+=audit.get('flags',[])
+    exc+=[{'rejected_edit':r} for r in audit.get('rejected',[])]
     for i,pg in enumerate(pages):
         for key in ('issues','geometry','uncertainty'):
             if pg.get(key):
@@ -79,10 +80,28 @@ def stage(case,version,dest):
               exceptions=exc)
     required=[k for k in keys(c.get('output_contract')) if k]
     todo=[k for k in required if k not in data]
+    speaker={str(pg['page']):pg.get('notes','') for pg in pages}
+    aliases={
+        'editable_source':('presentation','presentation_file','presentation_path','deck','deck_file','deck_path','pptx','pptx_file','slides_file','output_deck'),
+        'export_artifact':('export','export_file','pdf','pdf_file','exported_pdf'),
+        'content_map':('evidence_map','evidence','slide_sources','source_map','source_index','sources'),
+        'speaker_notes':('notes','presenter_notes','notes_summary','slide_notes'),
+        'preview':('previews','rendering','render'),
+        'slide_count':('page_count','num_slides','slides_count','n_pages'),
+    }
+    derived={'editable_source':data['editable_source'],'export_artifact':pdf,'content_map':data['content_map'],
+             'speaker_notes':speaker,'preview':preview,'slide_count':len(pages)}
+    filled=[]
     for k in todo:
-        data[k]=None
+        value=None
+        for field,names in aliases.items():
+            if k in names and derived.get(field) is not None:
+                value=derived[field]
+                filled.append(k)
+                break
+        data[k]=value
     if todo:
-        exc.append({'fill_contract_fields':todo})
+        exc.append({'fill_contract_fields':todo,'aliased':filled})
     save(dest/'result.json',data)
     print('partial handoff',len(pages),'pages,','missing custom fields',todo,'review items',len(exc))
     return data

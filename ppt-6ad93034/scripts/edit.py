@@ -89,6 +89,26 @@ def protected(src):
         return {k:hashlib.sha256(ET.tostring(ET.fromstring(z.read(k)),method='c14n')).hexdigest()
                 for k in z.namelist() if re.fullmatch(r'ppt/(slideMasters|slideLayouts|theme)/[^/]+\.xml',k)}
 
+def parts(path):
+    with zipfile.ZipFile(path) as z:
+        return {k:hashlib.sha256(z.read(k)).hexdigest() for k in z.namelist()}
+
+def fidelity(before,after,touched,page_slide,page_notes):
+    a,b=parts(before),parts(after)
+    changed=sorted(k for k in set(a)|set(b) if a.get(k)!=b.get(k))
+    by_slide={v:k for k,v in page_slide.items()}
+    by_notes={v:k for k,v in page_notes.items()}
+    changed_slides=sorted(by_slide[k] for k in changed if k in by_slide)
+    changed_notes=sorted(by_notes[k] for k in changed if k in by_notes)
+    unknown=[k for k in changed if k.startswith('ppt/slides/') and k not in by_slide]
+    protected_changed=[k for k in changed if re.match(r'ppt/(slideMasters|slideLayouts|theme)/',k)]
+    media=[k for k in changed if k.startswith('ppt/media/')]
+    return dict(changed_parts=changed,changed_slides=changed_slides,changed_notes_slides=changed_notes,
+                unknown_slide_parts=unknown,protected_changed=protected_changed,media_changed=media,
+                untouched_pages_byte_identical=sorted(p for p,n in page_slide.items() if n not in changed),
+                only_touched_changed=set(changed_slides)<=set(touched) and set(changed_notes)<=set(touched)
+                and not unknown)
+
 def revise(planfile,output,skip=False):
     start=time.monotonic()
     plan=read(planfile)
@@ -106,16 +126,33 @@ def revise(planfile,output,skip=False):
         raise ValueError('Use a new output directory')
     index=[]
     expected=set()
+    rejected=[]
     for i,(sl,pg) in enumerate(zip(p.slides,entries),1):
         if pg['page']!=i:
             raise ValueError('Wrong slide order')
         issues=[]
         refs=sources(pg,issues)
-        if pg.get('ops') or pg.get('notes'):
-            expected.add(i)
-        log=[patch_slide(sl,op) for op in pg.get('ops',[])]
+        log=[]
+        for k,op in enumerate(pg.get('ops',[])):
+            try:
+                log.append(patch_slide(sl,op))
+                expected.add(i)
+            except ValueError as exc:
+                rejected.append(dict(page=i,op=k,reason=str(exc)))
+                issues.append('Rejected edit: '+str(exc))
         if pg.get('notes'):
-            annotate(sl,pg,refs)
+            guard=pg.get('notes_before')
+            current=notes(sl)
+            if guard is not None and guard not in current:
+                rejected.append(dict(page=i,op='notes',reason='Old notes text not found'))
+                issues.append('Rejected notes: old text not found')
+            else:
+                try:
+                    annotate(sl,pg,refs)
+                    expected.add(i)
+                except ValueError as exc:
+                    rejected.append(dict(page=i,op='notes',reason=str(exc)))
+                    issues.append('Rejected notes: '+str(exc))
         if not notes(sl):
             issues.append('No speaker notes')
         index.append(dict(page=i,role=pg['role'],claim=pg['claim'],seconds=pg['seconds'],
@@ -124,8 +161,11 @@ def revise(planfile,output,skip=False):
     changes=compare(src,f)
     write(out/'diff.json',changes)
     restored=Presentation(f)
+    page_slide={};page_notes={}
     for item,sl in zip(index,restored.slides):
         item.update(describe(sl),geometry=geometry(sl,restored))
+        page_slide[item['page']]=str(sl.part.partname).lstrip('/')
+        page_notes[item['page']]=str(sl.notes_slide.part.partname).lstrip('/') if sl.has_notes_slide else None
         last={op['id']:op for op in item['edits']}
         for shape in sl.shapes:
             op=last.get(shape.shape_id)
@@ -135,12 +175,17 @@ def revise(planfile,output,skip=False):
     write(out/'plan.json',plan)
     unexpected=[c['page'] for c in changes if c['changed'] and c['page'] not in expected]
     flags=[]
+    if rejected:
+        flags.append('Rejected edits: '+', '.join(str(r['page']) for r in rejected))
     if unexpected:
         flags.append('Unexpected page changes')
     if any(not c['changed'] and c['page'] in expected for c in changes):
         flags.append('Intended edit did not change the audited page')
-    if protected(src)!=protected(f):
+    fid=fidelity(src,f,expected,page_slide,{k:v for k,v in page_notes.items() if v})
+    if protected(src)!=protected(f) or fid['protected_changed']:
         flags.append('Master/layout/theme changed')
+    if not fid['only_touched_changed']:
+        flags.append('Untouched slide part changed')
     if plan.get('count',len(index))!=len(index):
         flags.append('Count constraint')
     if sum(pg['seconds'] for pg in entries)>plan['budget_s']:
@@ -153,9 +198,10 @@ def revise(planfile,output,skip=False):
                   artifact='talk.pptx',page_map='pages.json',diff='diff.json',changes=plan['changes'],
                   evidence_sha256={k:digest(out/k) for k in ('plan.json','pages.json','diff.json')},
                   touched_pages=sorted(expected),unexpected_pages=unexpected,flags=flags,preview=proof,
+                  rejected=rejected,fidelity=fid,
                   pptx=pptx.__version__,elapsed_s=round(time.monotonic()-start,2))
     write(out/'audit.json',manifest)
-    print('Touched',sorted(expected),'unexpected',unexpected,'flags',flags,'render',proof['state'])
+    print('Touched',sorted(expected),'rejected',len(rejected),'unexpected',unexpected,'flags',flags,'render',proof['state'])
     return manifest
 
 if __name__=='__main__':
