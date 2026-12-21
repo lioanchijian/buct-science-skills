@@ -7,6 +7,7 @@ from xml.etree import ElementTree as ET
 from source import plot_fields, read, prepare, sha, reconcile, check_source_data
 from svg_review import review
 import charts
+from printproof import proof, overplot
 from statistics import fmean,stdev
 
 
@@ -25,6 +26,8 @@ def check(src, out, config=None):
         raise ValueError("source drift")
     files=set(m["files"])
     common={"settings.json","marks.json","figure.svg","figure.pdf","figure.png","gray.png","caption.txt","source_data.csv"}
+    if actual.get("print_review")!=proof(out/"figure.svg",c):
+        raise ValueError("print review differs from measured SVG")
     if c.get("kind") == "heatmap":
         if not common<=files: raise ValueError("incomplete manifest")
         charts.verify_heatmap(src, out, config, c, m, actual)
@@ -112,6 +115,8 @@ def check(src, out, config=None):
                 raise ValueError("geometry mismatch: " + k)
     if Counter(used) != Counter(p["index"] for p in pts):
         raise ValueError("source coverage")
+    if kind=="scatter" and actual.get("overplot")!=overplot(groups):
+        raise ValueError("coincident observation counts or row identities differ")
     if simple:
         charts.verify_simple(actual, pts, c)
         charts.review_svg(out / "figure.svg", actual)

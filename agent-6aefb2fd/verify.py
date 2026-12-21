@@ -12,6 +12,8 @@ from pathlib import Path
 from statistics import mean, stdev, median
 from lookup import align, content_id
 from source import read, prepare, reconcile, signature
+from source import check_source_data,plot_fields
+from printproof import proof,overplot
 
 STAGES = ["01_input", "02_clean", "03_analysis", "04_plot", "05_report"]
 DEPS = {"01_input": [], "02_clean": ["01_input"], "03_analysis": ["02_clean"],
@@ -51,7 +53,8 @@ def check_input(root,src,cfg):
     config = load(root / "config.json")
     if content_id(config)!=identity.get('config_content'):
         raise ValueError('configuration changed')
-    expected_code=('pipeline.py','draw.py','source.py','svg_review.py','charts.py','lookup.py','verify.py')
+    expected_code=('pipeline.py','draw.py','source.py','svg_review.py','charts.py','lookup.py','verify.py',
+                   'printproof.py','heatcheck.py','strata.py')
     if identity.get('code')!={f:sha(Path(__file__).with_name(f)) for f in expected_code}:
         raise ValueError('implementation changed; verify with the recorded version')
     if (content_id(snapshot)!=profile.get('snapshot_sha256') or
@@ -128,6 +131,11 @@ def check_clean(root, profile, snapshot, config):
 def check_analysis(root, rows):
     summary = load(root / "03_analysis/summary.json")
     include = load(root / "02_clean/included.json")
+    from strata import describe as stratify
+    decisions=load(root/'02_clean/decisions.json')
+    expected=stratify(decisions,include,bool(load(root/'config.json').get('x')))
+    if content_id(expected)!=content_id(load(root/'03_analysis/strata.json')):
+        raise ValueError('stratified exclusions, denominators or associations differ')
     groups = defaultdict(list)
     for r in include:
         groups[r["group"]].append(r)
@@ -212,6 +220,12 @@ def check_plot(root, config, summary, keep):
     if marks.get("kind") != kind:
         raise ValueError("figure kind mismatch")
     pts=load(root/'02_clean/included.json')
+    raw_rows=[r['raw'] for r in load(root/'02_clean/decisions.json')]
+    check_source_data(root/'04_plot/source_data.csv',raw_rows,keep,plot_fields(config,list(raw_rows[0])))
+    if marks.get('print_review')!=proof(root/'04_plot/figure.svg',config):
+        raise ValueError('print review differs from measured SVG')
+    if kind=='scatter' and marks.get('overplot')!=overplot(marks['series']):
+        raise ValueError('point overlap summary changed')
     for series in marks['series']:
         subset=[p for p in pts if p['group']==series['group']]
         if kind in ('line','ecdf'):

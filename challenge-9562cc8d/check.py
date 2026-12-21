@@ -3,6 +3,8 @@ import sqlite3, tempfile, json, csv
 from draw import run
 from verify import check
 from source import save, sha
+from printproof import overplot, proof
+from charts import _pearson
 from xml.etree import ElementTree as ET
 
 base = Path(__file__).parent
@@ -19,6 +21,13 @@ with tempfile.TemporaryDirectory() as t:
         check(source, out)
         load = lambda f: json.loads((out / f).read_text(encoding="utf8"))
         s = load("marks.json")
+        assert s['print_review']['effective_min_pt']>=7
+        if kind=='scatter':
+            assert overplot([dict(group='A',source_indices=[1,2],x=[1,1],y=[2,2]),
+                             dict(group='B',source_indices=[3],x=[1],y=[2])])['coincident_rows']==[[1,2,3]]
+            try: proof(out/'figure.svg',dict(c,target_width_mm=70,min_print_pt=7))
+            except ValueError as e: assert 'min_print_pt' in str(e)
+            else: raise AssertionError('Unreadable reduction accepted')
         assert [v["summary"]["median"] for v in s["series"]] == [3, 5]
         assert load("manifest.json")["kept"] == 8
         s["series"][0]["x"][0] += 0.1
@@ -140,9 +149,31 @@ with tempfile.TemporaryDirectory() as t:
     marks = json.loads((out / "marks.json").read_text(encoding="utf8"))
     assert marks["kind"] == "heatmap" and marks["variables"] == ["x", "y"] and marks["matrix"][0][0] == 1.0
     assert marks["contrast"]["minimum"]>=4.5
+    assert _pearson([1e215,2e215,3e215],[1,2,3])==1
+    assert _pearson([1e-205,2e-205,3e-205],[1,2,3])==1
+    assert _pearson([2,2,2],[1,2,3]) is None
+    assert len(marks['omissions'])==1
+    for filename in ('figure.svg','figure.png'):
+        file=out/filename
+        original=file.read_bytes()
+        meta=json.loads((out/'manifest.json').read_text(encoding='utf8'))
+        if filename.endswith('svg'):
+            tree=ET.parse(file)
+            next(node for node in tree.iter() if node.get('id')=='heat-0-1').set('opacity','0')
+            tree.write(file,encoding='utf-8')
+        else:
+            file.write_bytes((out/'gray.png').read_bytes())
+        meta['files'][filename]=sha(file)
+        save(out/'manifest.json',meta)
+        try: check(source,out,config)
+        except ValueError as exc: assert 'heatmap' in str(exc)
+        else: raise AssertionError('Invalid color field accepted')
+        file.write_bytes(original)
+        meta['files'][filename]=sha(file)
+        save(out/'manifest.json',meta)
     with (out/"source_data.csv").open(encoding="utf8",newline="") as f:
         assert next(csv.reader(f))==["source_row","x","y"]
-    for field in ("cells","source_pairs","ids"):
+    for field in ("cells","source_pairs","ids","omissions"):
         wrong=dict(marks)
         wrong[field]={} if field=="source_pairs" else []
         save(out/"marks.json",wrong)

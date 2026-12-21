@@ -13,6 +13,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import font_manager
 from PIL import Image
+from printproof import proof, wrap_if_needed
 
 from source import plot_fields, read, save, sha, by_group, reconcile, cell, write_source_data, check_source_data
 
@@ -123,6 +124,8 @@ def _export(fig, ax, c, out, dpi, width, height, font, marks, caption):
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message="Glyph .* missing.*")
         warnings.filterwarnings("error", message=".*constrained_layout.*")
+        if marks['kind'] in ('bar','box'):
+            wrap_if_needed(fig,ax)
         fig.canvas.draw()
         renderer = fig.canvas.get_renderer()
         for axis in [ax.xaxis, ax.yaxis]:
@@ -143,6 +146,9 @@ def _export(fig, ax, c, out, dpi, width, height, font, marks, caption):
             raise ValueError("labels or legend clipped")
         for fmt, meta in [("png", {}), ("pdf", {"CreationDate": None}), ("svg", {"Date": None})]:
             fig.savefig(out / ("figure." + fmt), dpi=dpi, metadata=meta)
+            if fmt=="png" and marks["kind"]=="heatmap":
+                marks["heatmap_window_px"]=[float(x) for x in (
+                    ax.bbox.x0,fig.bbox.height-ax.bbox.y1,ax.bbox.x1,fig.bbox.height-ax.bbox.y0)]
     plt.close(fig)
     with Image.open(out / "figure.png") as im:
         pixels = im.size
@@ -158,6 +164,7 @@ def _export(fig, ax, c, out, dpi, width, height, font, marks, caption):
     if not pdf.startswith(b"%PDF") or b"/FontFile2" not in pdf or b"/Subtype /Type3 " in pdf:
         raise ValueError("verify embedded TrueType font")
     marks.update(kind=marks["kind"], dpi=dpi, pixels=pixels, size_mm=[width, height], font=font,
+                 print_review=proof(out/"figure.svg",c),
                  axes="linear", xlim=list(ax.get_xlim()), ylim=list(ax.get_ylim()),
                  python=platform.python_version(), matplotlib=mpl.__version__)
     save(out / "marks.json", marks)
@@ -337,7 +344,9 @@ def render_simple(points, c, out, profile, kind):
         ax.set_ylim(bottom=0)
         ax.grid(axis="y", color="#dbe1e5", lw=0.55)
         if c.get("group"):
-            ax.legend(loc="upper right", frameon=False)
+            above=not c.get("title")
+            ax.legend(loc="lower center" if above else "upper center",bbox_to_anchor=(.5,1.01 if above else -.23),
+                      ncol=min(len(groups),2),frameon=False)
         caption = (f"{ylab}. " + ("Overlaid" if len(groups) > 1 else "Single") + f" histogram with {len(edges) - 1} bins "
                    f"({bins} rule), {'density' if density else 'counts'} on the vertical axis. "
                    + ", ".join(f"{s['group']} (n={s['n']})" for s in mappings) + ".")
@@ -371,14 +380,22 @@ def _ranks(v):
 
 
 def _pearson(x, y):
-    n = len(x)
-    mx, my = math.fsum(x) / n, math.fsum(y) / n
-    sxx = math.fsum((a - mx) ** 2 for a in x)
-    syy = math.fsum((b - my) ** 2 for b in y)
-    sxy = math.fsum((a - mx) * (b - my) for a, b in zip(x, y))
-    if sxx <= 0 or syy <= 0:
+    def center(values):
+        # Remove a common offset before computing the mean. Scale first only for opposite-sign extremes.
+        delta = [a-values[0] for a in values]
+        if not all(map(math.isfinite,delta)):
+            peak=max(map(abs,values))
+            delta = [a/peak-values[0]/peak for a in values]
+        span = max(map(abs,delta))
+        if span == 0: return None
+        scaled=[d/span for d in delta]
+        m=math.fsum(scaled)/len(scaled)
+        return [v-m for v in scaled]
+    if len(x)!=len(y) or len(x)<2: return None
+    a,b=center(x),center(y)
+    if a is None or b is None:
         return None
-    r = sxy / math.sqrt(sxx * syy)
+    r = math.fsum(i*j for i,j in zip(a,b)) / math.sqrt(math.fsum(i*i for i in a)*math.fsum(j*j for j in b))
     return max(-1.0, min(1.0, r))
 
 
@@ -394,21 +411,25 @@ def parse_matrix(rows, c):
     missing = c.get("missing", {})
     records = []
     for i, r in enumerate(rows, 1):
-        values = {}
+        values, omitted = {}, {}
         for v in variables:
             raw = cell(r[v]).strip()
             if not raw or raw in missing.get(v, []):
+                omitted[v]='blank' if not raw else 'declared_missing'
                 values[v] = None
                 continue
             try:
                 x = float(raw.replace("−", "-"))
                 if not math.isfinite(x):
-                    raise ValueError
+                    values[v]=None
+                    omitted[v]='nonfinite'
+                    continue
             except ValueError:
                 values[v] = None
+                omitted[v]='not_numeric'
                 continue
             values[v] = x
-        records.append(dict(index=i, id=cell(r[c["id"]]) if c.get("id") else str(i), values=values))
+        records.append(dict(index=i, id=cell(r[c["id"]]) if c.get("id") else str(i), values=values, omitted=omitted))
     method = c.get("method", "pearson")
     if method not in ("pearson", "spearman"):
         raise ValueError("heatmap method must be pearson or spearman")
@@ -422,9 +443,6 @@ def parse_matrix(rows, c):
             n = len(pairs)
             used[variables[a], variables[b]] = [x[0] for x in pairs]
             cnt.append(n)
-            if a == b:
-                row.append(1.0 if n > 0 else None)
-                continue
             if n < 3:
                 row.append(None)
                 continue
@@ -437,18 +455,28 @@ def parse_matrix(rows, c):
     return variables, matrix, counts, used, method, records
 
 
-def heat_ink(r):
+def heat_color(r,cmap="cividis"):
+    if cmap not in ("cividis","RdBu_r"):
+        raise ValueError("For correlations use cividis or RdBu_r with fixed [-1,1] limits")
+    return mpl.colors.to_hex(plt.get_cmap(cmap)(mpl.colors.Normalize(-1,1)(r)))
+
+
+def heat_ink(r,cmap="cividis"):
     # Compare both candidate inks against the actual 8-bit color used for the cell.
-    rgba = plt.get_cmap("cividis")(mpl.colors.Normalize(-1,1)(r),bytes=True)
-    light = sum(k*_linear(float(v)/255) for k,v in zip((0.2126,0.7152,0.0722),rgba))
+    rgb = mpl.colors.to_rgb(heat_color(r,cmap))
+    light = sum(k*_linear(v) for k,v in zip((0.2126,0.7152,0.0722),rgb))
     ratio,ink=max(((light+0.05)/0.05,"#000000"),(1.05/(light+0.05),"#ffffff"))
     return ink,round(ratio,4)
 
 
-def heat_contrast(matrix,annot):
+def heat_contrast(matrix,annot,cmap="cividis"):
     if not annot: return {"annotated": False}
-    ratios=[[heat_ink(x)[1] for x in row] for row in matrix]
+    ratios=[[heat_ink(x,cmap)[1] for x in row] for row in matrix]
     return {"annotated":True,"minimum":min(map(min,ratios)),"ratios":ratios}
+
+
+def omissions(records):
+    return [dict(index=r["index"], variable=k, reason=v) for r in records for k,v in r["omitted"].items()]
 
 
 def render_heatmap(rows, c, out, profile, config_parent):
@@ -464,10 +492,19 @@ def render_heatmap(rows, c, out, profile, config_parent):
     font, (fig, ax) = _init(c, width, height, dpi)
     if c.get("title"):
         ax.set_title(c["title"], loc="left", pad=12, fontweight="bold", fontsize=11)
-    arr = np.array(matrix, dtype=float)
-    im = ax.imshow(arr, cmap="cividis", vmin=-1.0, vmax=1.0, aspect="auto", interpolation="nearest")
+    cmap=c.get("cmap","cividis")
+    heat_color(0,cmap)
+    im=mpl.cm.ScalarMappable(norm=mpl.colors.Normalize(-1,1),cmap=cmap)
+    im.set_array(np.asarray(matrix))
+    ax.set_xlim(-0.5,k-0.5)
+    ax.set_ylim(k-0.5,-0.5)
     cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.03)
-    cbar.set_label(("Pearson r" if method == "pearson" else "Spearman rho") + ": dark = -1, light = +1")
+    if cbar.solids is not None:
+        cbar.solids.set_rasterized(False)
+        # Opaque scale only. Avoid hairlines between adjacent vector strips in PDF viewers.
+        cbar.solids.set_edgecolor('face')
+    cbar.set_label(("Pearson r" if method == "pearson" else "Spearman rho") +
+                   (": dark = -1, light = +1" if cmap=="cividis" else ": blue = -1, red = +1"))
     ax.set_xticks(range(k), variables, rotation=30 if max(map(len, variables)) > 8 else 0, ha="right" if max(map(len, variables)) > 8 else "center")
     ax.set_yticks(range(k), variables)
     ax.set_xlabel(c.get("xlabel", ""))
@@ -479,20 +516,26 @@ def render_heatmap(rows, c, out, profile, config_parent):
     for i in range(k):
         for j in range(k):
             r = matrix[i][j]
+            patch=mpl.patches.Rectangle((j-.5,i-.5),1,1,facecolor=heat_color(r,cmap),
+                                        edgecolor='none',linewidth=0,antialiased=False)
+            patch.set_gid(f"heat-{i}-{j}")
+            ax.add_patch(patch)
             txt = f"{r:.3f}"
             if annot:
-                color,_ = heat_ink(r)
+                color,_ = heat_ink(r,cmap)
                 t = ax.text(j, i, txt, ha="center", va="center", fontsize=8.5, color=color)
                 t.set_gid(f"data-cell-{i}-{j}")
             cells.append(dict(row=variables[i], col=variables[j], r=round(r, 6), n=counts[i][j]))
     caption = (f"{method.capitalize()} correlation matrix of {k} variables "
                f"({', '.join(variables)}); pairwise complete observations per cell. "
                + "; ".join(f"{variables[i]}-{variables[j]} n={counts[i][j]}" for i in range(k) for j in range(i + 1, k)) + ".")
+    if omissions(records):
+        caption += f" Unavailable input cells: {len(omissions(records))}. Check row-level exclusions in marks.json."
     if profile:
         caption += f" Source {profile['source']}. Input {profile['n']} records."
     marks = dict(kind="heatmap", series=[], variables=variables, method=method, matrix=matrix,
-                 contrast=heat_contrast(matrix,annot),
-                 n_matrix=counts, cells=cells, limits=[-1.0, 1.0], cmap="cividis",
+                 contrast=heat_contrast(matrix,annot,cmap),omissions=omissions(records),
+                 n_matrix=counts, cells=cells, limits=[-1.0, 1.0], cmap=cmap,
                  source_indices=[r["index"] for r in records], ids=[r["id"] for r in records],
                  source_pairs={f"{variables[i]}|{variables[j]}": used[variables[i], variables[j]] for i in range(k) for j in range(k)})
     write_source_data(out / "source_data.csv", rows, range(1, len(rows) + 1), plot_fields(c, profile["fields"]))
@@ -617,8 +660,11 @@ def review_svg(path, marks):
                 raise ValueError("SVG geometry: missing histogram step")
         if kind in ("bar", "box"):
             label = s["group"]
-            if not any(label in "".join(t.itertext()) for t in root.iter(SVG + "text")):
-                raise ValueError("SVG geometry: missing category label " + label)
+            tick=by_id.get(f"xtick_{j+1}")
+            lines=[] if tick is None else ["".join(t.itertext()) for t in tick.iter(SVG+"text")]
+            expected=f"{label} (n={s['summary']['n']})"
+            if " ".join(lines).split()!=expected.split():
+                raise ValueError("SVG geometry: wrong group position or sample count " + label)
     for key in ("plot-window",):
         if key not in by_id:
             raise ValueError("SVG geometry: missing " + key)
@@ -640,7 +686,9 @@ def verify_heatmap(src, out, config, c, manifest, marks):
     annot=c.get("annot",True)
     if (manifest.get("kept"),manifest.get("excluded"))!=(len(rows),0) or len(rows)!=c.get("expected_rows",len(rows)):
         raise ValueError("heatmap input size")
-    if marks.get("kind")!="heatmap" or marks.get("series")!=[] or marks.get("limits")!=[-1,1] or marks.get("cmap")!="cividis":
+    cmap=c.get("cmap","cividis")
+    if marks.get("omissions")!=omissions(records): raise ValueError("heatmap omission ledger mismatch")
+    if marks.get("kind")!="heatmap" or marks.get("series")!=[] or marks.get("limits")!=[-1,1] or marks.get("cmap")!=cmap:
         raise ValueError("heatmap scale or kind")
     if marks.get("variables") != variables or marks.get("method") != method or marks.get("n_matrix") != counts:
         raise ValueError("heatmap structure mismatch")
@@ -656,7 +704,7 @@ def verify_heatmap(src, out, config, c, manifest, marks):
         raise ValueError("heatmap pair lineage mismatch")
     expected=[dict(row=a,col=b,n=counts[i][j],r=round(matrix[i][j],6))
               for i,a in enumerate(variables) for j,b in enumerate(variables)]
-    if marks.get("cells")!=expected or marks.get("contrast")!=heat_contrast(matrix,annot):
+    if marks.get("cells")!=expected or marks.get("contrast")!=heat_contrast(matrix,annot,cmap):
         raise ValueError("heatmap cell count, correlation or contrast mismatch")
     root = ET.parse(out / "figure.svg").getroot()
     SVG = "{http://www.w3.org/2000/svg}"
@@ -675,6 +723,9 @@ def verify_heatmap(src, out, config, c, manifest, marks):
     box=list(map(float,re.findall(r"[-+]?(?:\d*\.)?\d+(?:[eE][-+]?\d+)?",window.get("d",""))))
     left,right=min(box[::2]),max(box[::2])
     top,bottom=min(box[1::2]),max(box[1::2])
+    from heatcheck import verify as check_colors
+    check_colors(out,root,nodes,(left,top,right,bottom),marks,
+                 [[heat_color(value,cmap) for value in row] for row in matrix])
     if sum(x.startswith("data-cell-") for x in ids)!=(dim*dim if annot else 0):
         raise ValueError("SVG geometry: annotation count")
     if annot:
@@ -688,7 +739,7 @@ def verify_heatmap(src, out, config, c, manifest, marks):
                 value=matrix[i][j]
                 style=dict(z.strip().split(":",1) for z in t.get("style","").split(";") if ":" in z)
                 fill=style.get("fill",t.get("fill","#000000")).strip().lower()
-                if "".join(t.itertext())!=f"{value:.3f}" or fill!=heat_ink(value)[0]:
+                if "".join(t.itertext())!=f"{value:.3f}" or fill!=heat_ink(value,cmap)[0]:
                     raise ValueError("SVG geometry: annotation text or color")
                 x,y=float(t.get("x","nan")),float(t.get("y","nan"))
                 if (not abs(x-left-(j+.5)*(right-left)/dim)<.1 or

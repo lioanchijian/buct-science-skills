@@ -246,7 +246,44 @@ def paired(x,y,a,b,rng,mode='t'):
                 ci=[float(k)+origin for k in ci(dd.mean(),s.sem(dd),n-1,a)],
                 dz=float(dz(dd)),dz_bootstrap=boot([dd],dz,rng,b,a))
 
-def association(x,y,a,b,rng,method):
+def rank_test(x,y,mode,rng,draws):
+    """Two-sided |rho| for random pairings conditional on observed marginal ranks."""
+    n=len(x)
+    need(mode in ('auto','exact','monte_carlo','asymptotic'),'unknown spearman_p')
+    if mode=='auto':
+        mode='exact' if n<=9 else 'monte_carlo' if n<=500 else 'asymptotic'
+    if mode=='asymptotic': return None
+    need(mode!='exact' or n<=9,'exact permutation limited to n <= 9')
+    # Twice the centered average rank is integer even when the variable has ties.
+    # The denominator of rho stays fixed during every permutation.
+    def scores(x):return (2*s.rankdata(x)-n-1).astype(np.int64)
+    u,v=scores(x),scores(y)
+    observed=abs(int(u @ v))
+    seed=None
+    extreme=0
+    if mode=='exact':
+        draws=math.factorial(n)
+        permutations=itertools.permutations(v.tolist())
+        while True:
+            batch=list(itertools.islice(permutations,4096))
+            if not batch: break
+            extreme+=int(np.count_nonzero(np.abs(np.asarray(batch,dtype=np.int64) @ u)>=observed))
+        p=extreme/draws
+    else:
+        need(type(draws) is int and 999<=draws<=1000000,'permutations must be 999..1000000')
+        need(n*draws<=100000000,'simulation exceeds work limit. Reduce permutations or review large-sample assumptions.')
+        seed=int(rng.integers(0,2**32))
+        sampler=np.random.default_rng(seed)
+        for _ in range(draws):
+            extreme+=int(abs(int(u @ sampler.permutation(v)))>=observed)
+        p=(extreme+1)/(draws+1)
+    return dict(method=mode,draws=draws,extreme=extreme,p=p,
+                statistic='absolute Spearman rho',alternative='two-sided',
+                seed=seed,tied_x=n-len(set(x)),tied_y=n-len(set(y)),
+                rule='extreme / n!' if mode=='exact' else '(extreme + 1) / (draws + 1)',
+                assumption='Exchangeable pairings under independence. Not for clusters or serial dependence.')
+
+def association(x,y,a,b,rng,method,spearman_p='auto',permutations=9999):
     n=len(x)
     need(n>=4 and np.ptp(x)>0 and np.ptp(y)>0,'need >=4 complete pairs with variation')
     need(method in ['pearson','spearman'],'unknown correlation method')
@@ -269,13 +306,19 @@ def association(x,y,a,b,rng,method):
             result['limitation']='Perfect or numerically indistinguishable linear dependence. Review deterministic transformations. t, p and Fisher limits are not reported.'
         return result
     r,p=s.spearmanr(x,y)
+    perm=rank_test(x,y,spearman_p,rng,permutations)
     def corr(i):
         if np.ptp(x[i])==0 or np.ptp(y[i])==0:return np.nan
         return np.corrcoef(s.rankdata(x[i]),s.rankdata(y[i]))[0,1]
     result=dict(test='Spearman asymptotic',n=n,effect='rho',stat=float(r),estimate=float(r),p=float(p),
                 bootstrap=boot([np.arange(n)],corr,rng,b,a))
+    if perm:
+        result.update(test='Spearman '+perm['method']+' permutation',p=perm['p'],permutation=perm)
     loo=_loo_assoc(x,y,'spearman',min(LOO_MAX,250))
-    if loo:result['leave_one_out']=loo
+    if loo:
+        loo['p_method']='asymptotic diagnostic only'
+        result['leave_one_out']=loo
     if abs(r)>=1-8*np.finfo(float).eps:
-        result.update(p=None,limitation='Perfect rank association. Asymptotic p withheld. Check ties and design.')
+        result['limitation']='Perfect rank association. Check deterministic transformations, ties and design.'
+        if not perm: result['p']=None
     return result

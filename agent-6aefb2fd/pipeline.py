@@ -10,6 +10,8 @@ from draw import render, stats
 from svg_review import review
 from lookup import align, content_id
 import charts
+import strata
+from source import write_source_data,plot_fields
 import matplotlib, PIL, numpy
 
 
@@ -126,10 +128,15 @@ def compute(cleaned, c, out):
     save(out / "sql_review.json", dict(query=query, variance_query=vquery,
                                        groups=rows, variance_check="passed"))
     save(out / "summary.json", data)
+    save(out / "strata.json",strata.describe(load(cleaned/'decisions.json'),series,bool(c.get('x'))))
     write_table(out / "summary.csv", data)
 
 
 def chart(cleaned, analysis, c, out):
+    decisions=load(cleaned/'decisions.json')
+    raw_rows=[d['raw'] for d in decisions]
+    write_source_data(out/'source_data.csv',raw_rows,[d['index'] for d in decisions if d['action']=='keep'],
+                      plot_fields(c,list(raw_rows[0])))
     marks = render(load(cleaned / "included.json"), c, out, load(cleaned.parent/"01_input/profile.json"))
     if c.get("kind") in charts.SIMPLE:
         charts.review_svg(out/"figure.svg",load(out/"marks.json"))
@@ -150,6 +157,7 @@ def report_data(raw, cleaned, analysis, fig, c):
     info = load(raw / "profile.json")
     flow = load(cleaned / "flow.json")
     summaries = load(analysis / "summary.json")
+    stratified=load(analysis/'strata.json')
     marks = load(fig / "marks.json")
     sensitivity=load(cleaned/"sensitivity.json")
     compare=load(raw/"comparison.json") if (raw/"comparison.json").exists() else None
@@ -184,6 +192,7 @@ def report_data(raw, cleaned, analysis, fig, c):
             + " — "
             + ", ".join(k + "=" + fmt(v) for k, v in row.items() if k != "group")
         )
+    text+=strata.explain(stratified,fmt)
     if c.get("x"):
         text+=["", "Predictor "+c["xlabel"]+". Slopes use response units per predictor unit."]
     if len(summaries)>1:
@@ -202,12 +211,14 @@ def report_data(raw, cleaned, analysis, fig, c):
     ]
     evidence = dict(
             input=info,
-            sensitivity=sensitivity, comparison=compare,alignment=alignment,
+            sensitivity=sensitivity, comparison=compare,alignment=alignment,strata=stratified,
+            print_review=marks['print_review'],overplot=marks.get('overplot'),
             flow=flow,
             summary=summaries,
             indices=want,
             metric=c["ylabel"],
-            files=["03_analysis/summary.csv", "04_plot/figure.pdf", "02_clean/decisions.json"],
+            files=["03_analysis/summary.csv", "04_plot/figure.pdf", "02_clean/decisions.json",
+                   "03_analysis/strata.json","04_plot/source_data.csv"],
             validation=dict(passed=True, checks=["source_snapshot", "population_lineage",
                                                  "sql_count_mean_range_variance", "figure_summary",
                                                  "group_count"]),
@@ -227,7 +238,8 @@ def run(src, cfg, root):
     signature = root / "run.json"
     if signature.exists() and load(signature).get("config") != cfg_hash:
         raise ValueError("configuration changed: use a new output root")
-    modules=("pipeline.py","draw.py","source.py","svg_review.py","charts.py","lookup.py","verify.py")
+    modules=("pipeline.py","draw.py","source.py","svg_review.py","charts.py","lookup.py","verify.py",
+             "printproof.py","heatcheck.py","strata.py")
     code = {k: sha(Path(__file__).with_name(k)) for k in modules}
     mirror=cfg.parent/c["mirror"]["path"] if c.get("mirror") else None
     lookup=cfg.parent/c["lookup"]["path"] if c.get("lookup") else None

@@ -11,6 +11,7 @@ from matplotlib import font_manager
 from PIL import Image
 from source import plot_fields, read, save, sha, prepare, by_group, reconcile, write_source_data
 import charts
+from printproof import proof, overplot
 
 STYLE = [
     ("#0072B2", "o", "-"),
@@ -205,6 +206,8 @@ def render(points, c, out, profile=None):
         dict(
             kind=kind,
             series=mappings,
+            print_review=proof(out/"figure.svg",c),
+            overplot=overplot(mappings) if kind=="scatter" else None,
             dpi=dpi,
             pixels=pixels,
             size_mm=[width, height],
@@ -228,6 +231,11 @@ def render(points, c, out, profile=None):
     )
     if kind in ("scatter", "line"):
         caption += " Horizontal axis shows " + c["xlabel"] + "."
+    if kind=="scatter":
+        overlap=overplot(mappings)
+        caption += (f" {overlap['unique_positions']} distinct positions. "
+                    f"{overlap['hidden_by_exact_overlap']} additional observations share coordinates. "
+                    f"{overlap['shared_between_groups']} positions combine different groups.")
     if profile:
         caption += f" Source {profile['source']}. Included {len(points)} of {profile['n']} records, excluded {profile['n']-len(points)}."
     if c.get("rule_ref"):

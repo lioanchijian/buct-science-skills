@@ -151,3 +151,19 @@ with tempfile.TemporaryDirectory() as td:
     expect_error(lambda:align([{'site':'A'}],[{'code':'','label':'a'}],rule),'blank or duplicate')
     expect_error(lambda:align([{'site':'A','cohort':'a'}],[{'code':'A','label':'b'}],rule),'collision')
     print('PASS keyed joins preserve left rows, identifiers and raw data; bad cardinality, drift and missing keys detected')
+
+    raw=home/'cohorts.csv'
+    raw.write_text("id,g,t,v\n1,A,1,4\n2,A,2,3\n3,A,3,2\n4,B,6,10\n5,B,7,9\n6,B,8,8\n"
+                   "7,B,9,ND\n8,B,,ND\n9,,1,2\n",encoding='utf8')
+    config=home/'cohorts.json'
+    m.save(config,dict(id='id',group='g',x='t',xlabel='Time (s)',y='v',ylabel='Reading (V)',
+                       missing={'y':['ND']},kind='scatter',order=['A','B']))
+    out=home/'stratified'
+    m.run(raw,config,out)
+    assert verify_run(out,raw,config)['kept']==6
+    s=m.load(out/'03_analysis/strata.json')
+    assert s['unknown_group_rows']==[9] and s['loss_gap_pp']==40
+    assert s['groups'][1]['excluded_rows']==[7,8] and s['groups'][1]['missing_response']==2
+    assert s['reversal'] and s['pooled_r']>0 and all(g['pearson_r']==-1 for g in s['groups'])
+    assert 'opposite sign' in (out/'05_report/report.md').read_text(encoding='utf8')
+    print('PASS distinct selection denominators and pooled/within-group reversal')

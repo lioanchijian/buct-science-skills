@@ -305,7 +305,7 @@ def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
     need(not locked,'source or key conflict; descriptive only')
     need((len(missing)+len(unpaired))/(len(rows)-len(outside))<=cfg.get('max_loss',.4),'complete-case loss above plan limit')
     def infer(v,b):
-        if x:return association(*v,a,b,rng,j['test'])
+        if x:return association(*v,a,b,rng,j['test'],j.get('spearman_p','auto'),j.get('permutations',9999))
         if pid:
             modes={'paired':'t','paired_rank':'rank','paired_auto':'auto'}
             need(j['test'] in modes,'paired design requires paired, paired_rank or paired_auto')
@@ -323,7 +323,7 @@ def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
 def run(plan,out):
     out.mkdir(parents=True,exist_ok=False)
     r=dict(status='partial',alerts=[],jobs=[],python=platform.python_version(),numpy=np.__version__,
-           scipy=scipy.__version__,sqlite=sqlite3.sqlite_version,implementation='1.4.0')
+           scipy=scipy.__version__,sqlite=sqlite3.sqlite_version,implementation='1.5.0')
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('default')
         try:

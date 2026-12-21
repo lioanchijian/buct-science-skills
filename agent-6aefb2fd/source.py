@@ -129,6 +129,41 @@ def reconcile(rows, cfg, home):
                 columns=mapping,numeric=sorted(numeric),mirror=info)
 
 
+def plot_fields(cfg, header):
+    used = {cfg[k] for k in ("id", "group", "x", "y") if cfg.get(k)}
+    if cfg.get("kind")=="heatmap":
+        used=set(cfg["variables"])
+        if cfg.get("id"): used.add(cfg["id"])
+    return [k for k in header if k in used]
+
+
+def source_header(fields):
+    row_id="source_row"
+    while row_id in fields:
+        row_id="_"+row_id
+    return [row_id]+list(fields)
+
+
+def write_source_data(path, rows, indices, fields):
+    """Minimal plot data: source rows with just the mapped columns, in input order."""
+    with Path(path).open("w", encoding="utf8", newline="") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(source_header(fields))
+        for i in indices:
+            r = rows[i - 1]
+            w.writerow([i] + [cell(r[k]) for k in fields])
+
+
+def check_source_data(path, rows, indices, fields):
+    with Path(path).open(encoding="utf8", newline="") as f:
+        got = list(csv.reader(f))
+    want = [source_header(fields)] + [
+        [str(i)] + [cell(rows[i - 1][k]) for k in fields] for i in indices
+    ]
+    if got != want:
+        raise ValueError("source data export differs from input rows")
+
+
 def prepare(rows, c):
     """Keep duplicates unless the work order specifies exact-row deduplication."""
     fields = [k for k in ("x", "y") if c.get(k)]

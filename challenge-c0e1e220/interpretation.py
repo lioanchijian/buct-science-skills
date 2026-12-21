@@ -27,6 +27,12 @@ def contrast(z,level):
         lines=[f"- {z['test']}{direction}。统计量 {fmt(z.get('stat'))}"]
     if z.get('df') is not None: lines[0]+="，自由度 "+fmt(z['df'])
     lines[0]+=f"，双侧或总体检验 p {prob(z.get('p'))}。"
+    if z.get('permutation'):
+        perm=z['permutation']
+        kind='全部索引排列' if perm['method']=='exact' else '随机排列，分子与分母各加一'
+        lines.append(f"- 按 |ρ| 计算双侧概率，{kind}。{perm['draws']} 种排列中有 {perm['extreme']} 种至少同样极端。"
+                     f"两列并列的额外观测数分别为 {perm['tied_x']} 和 {perm['tied_y']}。"
+                     "要求独立性零假设下配对可交换。聚类或连续时间序列须另按设计处理。")
     if "adjusted_p" in z:
         label={'holm':'Holm','bonferroni':'Bonferroni','bh':'Benjamini-Hochberg'}.get(z.get('correction','holm'),z.get('correction','holm'))
         lines.append(f"- 同族 {z['family_size']} 项，{label} 校正 p {prob(z['adjusted_p'])}。")
@@ -58,6 +64,7 @@ def contrast(z,level):
                      f"另有 {z.get('zeros_dropped',0)} 个零差值未进入秩检验。")
     if z.get('leave_one_out'):
         o=z['leave_one_out']
+        if o.get('p_method'): lines.append("- 逐一剔除的 p 值仅用渐近近似诊断，不参与主检验校正。")
         lines.append(f"- 逐一剔除一个观测后，{effect} 范围 {fmt(o['estimate_range'])}，p 值范围 {fmt(o['p_range'])}；"
                      "仅作影响点核查，主要推断仍用全量数据。")
     if z.get("limitation"): lines.append("- "+z['limitation'])

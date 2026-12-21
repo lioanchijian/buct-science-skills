@@ -23,6 +23,8 @@ description: 执行科研 CSV 与 SQLite 多步骤分析工单。贯通数据对
 
 ## 交付前核对契约
 
+核对 03_analysis/strata.json 里的每组原始分母、排除行、无组名行和排除率差。出现 reversal 时，先报告组内趋势和总体趋势，再核查组间构成、条件及缺失机制。evaluable 为 false 时说明哪些组没有足够证据。核对 04_plot/source_data.csv 中来自实际纳入行的绘图列，以及 marks.json 中的同坐标记录和成稿字号。只分发工单允许的字段。
+
 把准备交付的真实内容写入 /app/work/final.json（保留原始 case_id 与全部原 output_contract 字段），再用下面的命令生成 result.json，核对必填键、嵌套字段、类型、枚举和每个文件是否存在且可读：
 
     python -B "$S/deliver.py" /input/case.json /app/work/final.json /app/output 实际交付文件名…

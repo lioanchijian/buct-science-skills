@@ -9,8 +9,9 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib import font_manager
 from PIL import Image
-from source import read, save, sha, prepare, by_group, reconcile
+from source import plot_fields, read, save, sha, prepare, by_group, reconcile, write_source_data
 import charts
+from printproof import proof, overplot
 
 STYLE = [
     ("#0072B2", "o", "-"),
@@ -205,6 +206,8 @@ def render(points, c, out, profile=None):
         dict(
             kind=kind,
             series=mappings,
+            print_review=proof(out/"figure.svg",c),
+            overplot=overplot(mappings) if kind=="scatter" else None,
             dpi=dpi,
             pixels=pixels,
             size_mm=[width, height],
@@ -228,6 +231,11 @@ def render(points, c, out, profile=None):
     )
     if kind in ("scatter", "line"):
         caption += " Horizontal axis shows " + c["xlabel"] + "."
+    if kind=="scatter":
+        overlap=overplot(mappings)
+        caption += (f" {overlap['unique_positions']} distinct positions. "
+                    f"{overlap['hidden_by_exact_overlap']} additional observations share coordinates. "
+                    f"{overlap['shared_between_groups']} positions combine different groups.")
     if profile:
         caption += f" Source {profile['source']}. Included {len(points)} of {profile['n']} records, excluded {profile['n']-len(points)}."
     if c.get("rule_ref"):
@@ -249,8 +257,16 @@ def run(src, config, out):
         save(out/"comparison.json",comparison)
         if not comparison["match"]:
             raise ValueError("mirror differs, see comparison.json")
+    if c.get("kind") == "heatmap":
+        save(out / "settings.json", c)
+        charts.render_heatmap(rows, c, out, meta, config.parent)
+        meta.update(kept=len(rows), excluded=0, files={p.name: sha(p) for p in sorted(out.iterdir())})
+        save(out / "manifest.json", meta)
+        print(meta["n"], meta["kept"], meta["excluded"], len(c.get("variables", [])), "heatmap variables")
+        return
     pts, log = prepare(rows, c)
     save(out / "rows.json", log)
+    write_source_data(out / "source_data.csv", rows, [p["index"] for p in pts], plot_fields(c, meta["fields"]))
     save(out / "settings.json", c)
     marks = render(pts, c, out, meta)
     if sorted(i for s in marks for i in s["source_indices"]) != [p["index"] for p in pts]:

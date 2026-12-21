@@ -120,7 +120,20 @@ def test():
     assert np.isclose(association(x,y,a,b,rng,'spearman')['estimate'],np.corrcoef(stats.rankdata(x),stats.rankdata(y))[0,1])
     for method in ['pearson','spearman']:
         perfect=association(x,2*x-1,a,b,rng,method)
-        assert perfect['p'] is None and perfect['limitation']
+        assert perfect['limitation']
+        if method=='pearson':assert perfect['p'] is None
+        else:assert perfect['permutation']['method']=='exact' and 0<perfect['p']<1
+    sx=np.arange(1.,6.)
+    sy=np.array([1.,2.,3.,5.,4.])
+    exact=association(sx,sy,a,b,rng,'spearman')
+    assert exact['p']==10/120 and exact['permutation']['extreme']==10
+    tied=association(np.array([1.,1.,2.,3.,5.]),np.array([5.,4.,4.,2.,1.]),a,b,rng,'spearman')
+    assert tied['p']==1/15 and tied['permutation']['tied_x']==tied['permutation']['tied_y']==1
+    assert association(sx,sy,a,b,rng,'spearman','asymptotic')['p']<.05<exact['p']
+    monte=association(sx,sy,a,b,np.random.default_rng(32),'spearman','monte_carlo',1999)['permutation']
+    assert monte['p']==(monte['extreme']+1)/2000
+    assert monte==association(sx,sy,a,b,np.random.default_rng(32),'spearman','monte_carlo',1999)['permutation']
+    print('PASS exact rank pairings, average ranks, finite randomization and reproducible replay')
     for arg in [np.array([5.]),np.ones(5)]:
         try:groups([x,arg],['x','y'],'welch',a,b,rng)
         except ValueError:continue
