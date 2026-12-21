@@ -1,9 +1,9 @@
-"""Cell-level audit engine 2.3. Python 3.9+, standard library."""
+"""Cell-level audit engine 2.5. Python 3.9+, standard library."""
 import csv, io, json, sys, re, hashlib, unicodedata, shutil
 from pathlib import Path
 from decimal import Decimal as D, localcontext, Inexact, InvalidOperation
 from collections import Counter, defaultdict
-from storage import check_rule,repair,relations,code_spelling,decode_text
+from storage import check_rule,repair,relations,code_spelling,decode_text,source_rank,uncertainty_parts
 
 def convert(v, scale, offset):
     with localcontext() as ctx:
@@ -55,13 +55,15 @@ def validate(rules):
     if not isinstance(rules,dict) or not rules: raise ValueError("empty dictionary")
     for name, m in rules.items():
         options={"units","target","decimal","codes","numeric_codes","missing_labels","ref","repair",
-                 "min","max","open_min","open_max","allowed","integer"}
+                 "min","max","open_min","open_max","allowed","integer","plusminus"}
         if not isinstance(m,dict) or set(m)-options:
             raise ValueError("unknown metric options: "+name)
         if "ref" in m and (not isinstance(m["ref"],str) or not m["ref"].strip()):
             raise ValueError("empty reference: "+name)
         for k in ("open_min","open_max","numeric_codes","integer"):
             if k in m and type(m[k]) is not bool: raise ValueError("expected boolean "+name+"."+k)
+        if "plusminus" in m and m["plusminus"] not in ("hold","center"):
+            raise ValueError("plusminus must be hold or center: "+name)
         for k in ("min","max"):
             if m.get("open_"+k) and k not in m: raise ValueError("missing "+name+"."+k)
             if k in m: number(m[k])
@@ -127,7 +129,7 @@ def assess(r, rules):
     m = rules.get(r["metric"])
     r.update(rule_ref="", normalized="", scale="", offset="", steps="",
              parsed_value=r["value"].strip(),parsed_unit=r["unit"].strip(),
-             repair_ref="",repairs="[]", limit_op="",limit_value="")
+             repair_ref="",repairs="[]", limit_op="",limit_value="",uncertainty_half="")
     if not m:
         return "unknown_metric", "", ""
     r["rule_ref"] = m.get("ref", "metrics/" + r["metric"])
@@ -137,6 +139,7 @@ def assess(r, rules):
     u = token(unit)
     units = {token(k): v for k, v in m["units"].items()}
     flags = []
+    half_src = None
     if u not in units:
         flags.append("unknown_unit")
     if blocked:
@@ -162,14 +165,25 @@ def assess(r, rules):
                 if a<0: op=op.translate(str.maketrans("<>","><"))
                 r.update(limit_op=op,limit_value=format(convert(limit,a,b),"f"))
     else:
-        try:
-            v = parse_value(s, m)
-        except ValueError:
+        split=uncertainty_parts(s,m)
+        if split=="invalid":
             flags.append("parse_error")
         else:
-            r["normalized"] = str(v)
-            code=sentinel(v,m)
-            if code: flags.append(code)
+            try:
+                v = parse_value(split[0] if split else s, m)
+                hval = parse_value(split[1], m) if split else None
+                if hval is not None and hval < 0:
+                    raise ValueError("negative half-width")
+            except ValueError:
+                flags.append("parse_error")
+            else:
+                code=(m.get("codes",{}).get(split[0]) if split else None) or sentinel(v,m)
+                if split and m["plusminus"]=="hold":
+                    flags.append(code or "uncertainty")
+                else:
+                    half_src = hval
+                    r["normalized"] = str(v)
+                    if code: flags.append(code)
     if flags:
         return "|".join(flags), "", m["target"]
     scale, offset = map(number, units[u])
@@ -183,6 +197,8 @@ def assess(r, rules):
         ops.append("decimal_comma")
     if "e" in s.lower():
         ops.append("exponent")
+    if half_src is not None:
+        ops.append("uncertainty")
     if unit != u or r['unit']!=r['unit'].strip():
         ops.append("unit_normalize")
     if u != token(m["target"]):
@@ -190,6 +206,8 @@ def assess(r, rules):
     if (scale, offset) != (1, 0):
         ops.append("affine")
     r["steps"] = "|".join(ops)
+    if half_src is not None:
+        r["uncertainty_half"] = format(convert(half_src,scale.copy_abs(),D(0)), "f")
     x = convert(v, scale, offset)
     if "min" in m and (x < number(m["min"]) or (m.get("open_min") and x == number(m["min"]))):
         flags.append("below_min")
@@ -233,17 +251,20 @@ def run(src, config, out):
     events=relations(rows,cfg.get('relations',[]))
     for g in groups.values():
         valid = [r for r in g if r["qc"] == "ok"]
+        identities={(D(r["candidate"]), D(r["uncertainty_half"]) if r["uncertainty_half"] else None) for r in valid}
         if len(g) > 1:
+            anchor = min(valid or g, key=lambda r: source_rank(r["source"]))["source"]
             for r in g:
-                r["link"] = g[0]["source"]
-        if len({D(r["candidate"]) for r in valid}) > 1:
+                r["link"] = anchor
+        if len(identities) > 1:
             for r in valid:
                 r["action"] = "conflict"
         elif valid:
-            first = valid[0]
+            first = min(valid, key=lambda r: source_rank(r["source"]))
             first.update(action="keep", clean=first["candidate"])
-            for r in valid[1:]:
-                r.update(action="duplicate", link=first["source"])
+            for r in valid:
+                if r is not first:
+                    r.update(action="duplicate", link=first["source"])
     out.mkdir(parents=True, exist_ok=True)
     for p, name in [(src, "cells.csv"), (config, "rules.json"), (Path(__file__), "audit.py")]:
         if p.resolve() != (out / name).resolve():
@@ -258,7 +279,7 @@ def run(src, config, out):
             "ledger",
             rows,
             fields
-            + " qc candidate target action link clean rule_ref normalized scale offset steps parsed_value parsed_unit repair_ref repairs limit_op limit_value".split(),
+            + " qc candidate target action link clean rule_ref normalized scale offset steps parsed_value parsed_unit repair_ref repairs limit_op limit_value uncertainty_half".split(),
         ),
         (
             "clean",
@@ -323,7 +344,7 @@ def run(src, config, out):
         by_metric={k: summary(v) for k, v in by.items()},
         duplicate_key_groups=sum(len(g) > 1 for g in groups.values()),
         relation_checks=dict(Counter(e['status'] for e in events)),
-        engine='2.3',
+        engine='2.5',
         source_encoding=source_encoding,
         empty=not log,
         python=sys.version.split()[0],

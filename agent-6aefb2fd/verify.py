@@ -137,8 +137,11 @@ def check_plot(root, config, summary, keep):
     import charts
     from svg_review import review
     if kind in charts.SIMPLE:
+        charts.verify_simple(marks, load(root / "02_clean/included.json"), config)
         charts.review_svg(root / "04_plot/figure.svg", marks)
     else:
+        if marks.get("palette")!=charts.check_palette([s["color"] for s in marks["series"]]):
+            raise ValueError("palette audit mismatch")
         review(root / "04_plot/figure.svg", marks)
 
 

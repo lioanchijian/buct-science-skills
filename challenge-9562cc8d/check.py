@@ -96,7 +96,7 @@ with tempfile.TemporaryDirectory() as t:
 
     # bar, box, histogram and correlation heatmap share the row lineage and export gates
     demo = json.loads((base / "demo.json").read_text(encoding="utf8"))
-    for kind, extra in [("bar", {"stat": "median", "error": "ci95"}), ("box", {}), ("hist", {"density": True, "bins": 4})]:
+    for kind, extra in [("bar", {"stat": "mean", "error": "ci95"}), ("box", {}), ("hist", {"density": True, "bins": 4})]:
         cfg = dict(demo, kind=kind, size_mm=[150, 95], **extra)
         if kind == "hist":
             cfg.pop("x")
@@ -124,6 +124,13 @@ with tempfile.TemporaryDirectory() as t:
             assert "mark identity" in str(exc), str(exc)
         else:
             raise AssertionError("wrong " + kind + " mark identity escaped")
+    save(config,dict(demo,kind="bar",stat="median",error="ci95"))
+    try:
+        run(source,config,home/"invalid-ci")
+    except ValueError as exc:
+        assert "only to the mean" in str(exc)
+    else:
+        raise AssertionError("mean t interval on median")
     hm = {k: v for k, v in demo.items() if k not in ("x", "y", "limits", "missing", "xlabel", "ylabel", "order", "group", "id")}
     hm.update(kind="heatmap", variables=["x", "y"], xlabel="Variable", ylabel="Variable", size_mm=[160, 120])
     save(config, hm)
@@ -132,6 +139,22 @@ with tempfile.TemporaryDirectory() as t:
     check(source, out, config)
     marks = json.loads((out / "marks.json").read_text(encoding="utf8"))
     assert marks["kind"] == "heatmap" and marks["variables"] == ["x", "y"] and marks["matrix"][0][0] == 1.0
+    assert marks["contrast"]["minimum"]>=4.5
+    with (out/"source_data.csv").open(encoding="utf8",newline="") as f:
+        assert next(csv.reader(f))==["source_row","x","y"]
+    for field in ("cells","source_pairs","ids"):
+        wrong=dict(marks)
+        wrong[field]={} if field=="source_pairs" else []
+        save(out/"marks.json",wrong)
+        audit=json.loads((out/"manifest.json").read_text(encoding="utf8"))
+        audit["files"]["marks.json"]=sha(out/"marks.json")
+        save(out/"manifest.json",audit)
+        try:
+            check(source,out,config)
+        except ValueError as exc:
+            assert "heatmap" in str(exc)
+        else:
+            raise AssertionError("unverified heatmap field: "+field)
     marks["matrix"][0][1] += 0.01
     save(out / "marks.json", marks)
     m = json.loads((out / "manifest.json").read_text(encoding="utf8"))
@@ -143,4 +166,37 @@ with tempfile.TemporaryDirectory() as t:
         assert "heatmap r mismatch" in str(exc), str(exc)
     else:
         raise AssertionError("heatmap correlation mutation escaped")
-    print("PASS bar, box, histogram and heatmap with tamper checks")
+    # delivered evidence: minimal source data and recorded palette audit
+    fresh = home / "evidence"
+    save(config, demo)
+    run(source, config, fresh)
+    check(source, fresh, config)
+    with (fresh / "source_data.csv").open(encoding="utf8", newline="") as f:
+        sd = list(csv.reader(f))
+    assert sd[0] == ["source_row", "id", "cohort", "x", "y"] and len(sd) == 9, sd[0]
+    marks = json.loads((fresh / "marks.json").read_text(encoding="utf8"))
+    pal = marks["palette"]
+    assert pal["normal"] >= 40 and pal["deuteranopia"] >= 25 and pal["protanopia"] >= 25 and pal["luminance_range"] >= 10, pal
+    sd[1][3] = "999"
+    with (fresh / "source_data.csv").open("w", encoding="utf8", newline="") as f:
+        csv.writer(f, lineterminator="\n").writerows(sd)
+    m = json.loads((fresh / "manifest.json").read_text(encoding="utf8"))
+    m["files"]["source_data.csv"] = sha(fresh / "source_data.csv")
+    save(fresh / "manifest.json", m)
+    try:
+        check(source, fresh, config)
+    except ValueError as exc:
+        assert "source data export" in str(exc), str(exc)
+    else:
+        raise AssertionError("altered source data escaped")
+    marks["palette"]["protanopia"] = 1.0
+    save(fresh / "marks.json", marks)
+    m["files"]["marks.json"] = sha(fresh / "marks.json")
+    save(fresh / "manifest.json", m)
+    try:
+        check(source, fresh, config)
+    except ValueError as exc:
+        assert "palette audit" in str(exc), str(exc)
+    else:
+        raise AssertionError("understated palette audit escaped")
+    print("PASS bar, box, histogram and heatmap with tamper checks; source data and palette audit")

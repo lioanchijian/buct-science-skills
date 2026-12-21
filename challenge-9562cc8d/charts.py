@@ -2,6 +2,7 @@
 import json
 import math
 import platform
+import re
 import warnings
 from statistics import mean, median, stdev
 
@@ -13,16 +14,71 @@ import numpy as np
 from matplotlib import font_manager
 from PIL import Image
 
-from source import read, save, sha, by_group, reconcile, cell
+from source import plot_fields, read, save, sha, by_group, reconcile, cell, write_source_data, check_source_data
 
 STYLE = [
-    ("#125383", "o", "-"),
-    ("#b34418", "s", "--"),
-    ("#007567", "^", "-."),
-    ("#7e487e", "D", ":"),
-    ("#71510b", "X", (0, (5, 2, 1, 2, 1, 2))),
+    ("#0072B2", "o", "-"),
+    ("#CC8B00", "s", "--"),
+    ("#009E73", "^", "-."),
+    ("#B1578F", "D", ":"),
+    ("#C9570F", "X", (0, (5, 2, 1, 2, 1, 2))),
 ]
 SIMPLE = ("bar", "box", "hist")
+
+
+def _rgb(h):
+    return [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+
+
+def _linear(c):
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+_CVD = {
+    "deuteranopia": [[0.29275, 0.70725, 0], [0.29275, 0.70725, 0], [0, 0, 1]],
+    "protanopia": [[0.1451, 0.8549, 0], [0.1451, 0.8549, 0], [0, 0, 1]],
+}
+
+
+def _simulate(color, matrix):
+    r = [_linear(x) for x in _rgb(color)]
+    out = [sum(matrix[i][j] * r[j] for j in range(3)) for i in range(3)]
+    return [12.92 * x if x <= 0.0031308 else 1.055 * x ** (1 / 2.4) - 0.055 for x in out]
+
+
+def _min_distance(colors):
+    if len(colors) < 2:
+        return 255.0
+    best = float("inf")
+    for i, a in enumerate(colors):
+        for b in colors[i + 1:]:
+            best = min(best, sum((x - y) ** 2 for x, y in zip(a, b)) ** 0.5 * 255)
+    return best
+
+
+def _lstar(color):
+    r, g, b = [_linear(x) for x in _rgb(color)]
+    y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    return 116 * y ** (1 / 3) - 16 if y > 0.008856 else 903.3 * y
+
+
+def palette_audit(colors):
+    """Pairwise RGB separation under normal, deuteranopia and protanopia vision plus L* span."""
+    rgb = [_rgb(c) for c in colors]
+    return dict(
+        normal=round(_min_distance(rgb), 2),
+        deuteranopia=round(_min_distance([_simulate(c, _CVD["deuteranopia"]) for c in colors]), 2),
+        protanopia=round(_min_distance([_simulate(c, _CVD["protanopia"]) for c in colors]), 2),
+        luminance_range=round(max(map(_lstar, colors)) - min(map(_lstar, colors)), 2) if len(colors) > 1 else 100.0,
+    )
+
+
+def check_palette(colors):
+    report = palette_audit(colors)
+    if (report["normal"] < 40 or report["deuteranopia"] < 25 or report["protanopia"] < 25
+            or (len(colors) > 1 and report["luminance_range"] < 10)):
+        raise ValueError("palette separation below threshold: " + json.dumps(report))
+    return report
 
 
 def q3(vals):
@@ -75,6 +131,12 @@ def _export(fig, ax, c, out, dpi, width, height, font, marks, caption):
             boxes = [b for b in boxes if b.overlaps(ax.bbox.expanded(2, 2))]
             if any(a.overlaps(b) for a, b in zip(boxes, boxes[1:])):
                 raise ValueError("overlapping ticks: increase size or reduce ticks")
+        if marks["kind"]=="heatmap":
+            for t in ax.texts:
+                if (t.get_gid() or "").startswith("data-cell-"):
+                    b=t.get_window_extent(renderer)
+                    if b.width*len(marks["variables"])>ax.bbox.width*.97 or b.height*len(marks["variables"])>ax.bbox.height*.97:
+                        raise ValueError("cell annotation too large; enlarge figure or set annot=false")
         extent = fig.get_tightbbox(renderer)
         if (min(extent.x0, extent.y0) < -0.001 or extent.x1 > fig.get_figwidth() + 0.001
                 or extent.y1 > fig.get_figheight() + 0.001):
@@ -128,6 +190,8 @@ def render_simple(points, c, out, profile, kind):
         error = c.get("error", "sd" if stat == "mean" else "none")
         if error not in ("sd", "se", "ci95", "none"):
             raise ValueError("bar error must be sd, se, ci95 or none")
+        if stat != "mean" and error != "none":
+            raise ValueError("sd, se and t intervals apply only to the mean; use error=none for other statistics")
         values, errs, ns = [], [], []
         for j, (name, g) in enumerate(groups):
             ys = [p["y"] for p in g]
@@ -159,8 +223,14 @@ def render_simple(points, c, out, profile, kind):
             color, marker, _ = STYLE[j]
             kw = dict(width=0.62, color=color, edgecolor="white", linewidth=0.8, label=f"{name}  (n={n})")
             if e is not None:
-                kw.update(yerr=[[0], [e]], error_kw=dict(ecolor="#172b3d", capsize=3, lw=1.0))
+                kw.update(yerr=[[e], [e]], error_kw=dict(ecolor="#172b3d", capsize=3, lw=1.0))
             bars = ax.bar([j], [v], **kw)
+            if e is not None:
+                vertical = bars.errorbar.lines[2][0]
+                a,b = vertical.get_segments()[0]
+                if not np.allclose((a,b), ((j,v-e),(j,v+e)), rtol=1e-12, atol=1e-12):
+                    raise ValueError("error interval geometry")
+                vertical.set_gid(f"error-bar-{j}")
             for k, patch in enumerate(bars.patches):
                 patch.set_gid(f"data-bar-{j}-{k}")
             lo, med, hi = q3(ys)
@@ -177,7 +247,10 @@ def render_simple(points, c, out, profile, kind):
         ax.set_xlabel(c.get("xlabel", c.get("group", "Group")))
         ax.set_ylabel(ylab)
         ax.grid(axis="y", color="#dbe1e5", lw=0.55)
-        caption = (f"{ylab}. Bars show the {stat} per category, error bars show {error} (omitted when n=1). "
+        explanation = {"none":"No error bars.", "sd":"Bars include ±1 sample standard deviation.",
+                       "se":"Bars include ±1 standard error of the mean.",
+                       "ci95":"Bars include a two-sided 95% Student t interval for each mean (independent observations)."}[error]
+        caption = (f"{ylab}. Bars show the {stat} per category. {explanation} "
                    + ", ".join(f"{s['group']} (n={s['n']})" for s in mappings) + ".")
         marks = dict(kind="bar", series=mappings, stat=stat, error=error)
     elif kind == "box":
@@ -277,6 +350,7 @@ def render_simple(points, c, out, profile, kind):
         caption += " Displayed values are " + ", ".join(f"{s['group']} {s['value']:.6g}" for s in mappings) + "."
     if kind == "box":
         caption += " Medians are " + ", ".join(f"{s['group']} {s['summary']['median']:.6g}" for s in mappings) + "."
+    marks["palette"] = check_palette([s["color"] for s in mappings])
     _export(fig, ax, c, out, dpi, width, height, font, marks, caption)
     return mappings
 
@@ -312,6 +386,8 @@ def parse_matrix(rows, c):
     variables = c.get("variables")
     if not isinstance(variables, list) or len(variables) < 2 or len(set(variables)) != len(variables) or not all(isinstance(v, str) and v for v in variables):
         raise ValueError("heatmap needs at least two distinct variable names")
+    if any("|" in v for v in variables):
+        raise ValueError("rename heatmap variables containing the source-pair delimiter |")
     absent = [v for v in variables if v not in rows[0]]
     if absent:
         raise ValueError("unmapped heatmap variables: " + str(absent))
@@ -361,6 +437,20 @@ def parse_matrix(rows, c):
     return variables, matrix, counts, used, method, records
 
 
+def heat_ink(r):
+    # Compare both candidate inks against the actual 8-bit color used for the cell.
+    rgba = plt.get_cmap("cividis")(mpl.colors.Normalize(-1,1)(r),bytes=True)
+    light = sum(k*_linear(float(v)/255) for k,v in zip((0.2126,0.7152,0.0722),rgba))
+    ratio,ink=max(((light+0.05)/0.05,"#000000"),(1.05/(light+0.05),"#ffffff"))
+    return ink,round(ratio,4)
+
+
+def heat_contrast(matrix,annot):
+    if not annot: return {"annotated": False}
+    ratios=[[heat_ink(x)[1] for x in row] for row in matrix]
+    return {"annotated":True,"minimum":min(map(min,ratios)),"ratios":ratios}
+
+
 def render_heatmap(rows, c, out, profile, config_parent):
     variables, matrix, counts, used, method, records = parse_matrix(rows, c)
     bad = [(variables[i], variables[j]) for i in range(len(variables)) for j in range(len(variables)) if matrix[i][j] is None]
@@ -391,10 +481,7 @@ def render_heatmap(rows, c, out, profile, config_parent):
             r = matrix[i][j]
             txt = f"{r:.3f}"
             if annot:
-                # WCAG-style contrast choice from the actual colormap RGB8 value.
-                rgba = im.cmap(im.norm(r), bytes=True)
-                lum = 0.2126 * ((rgba[0] / 255) ** 2.2) + 0.7152 * ((rgba[1] / 255) ** 2.2) + 0.0722 * ((rgba[2] / 255) ** 2.2)
-                color = "#ffffff" if lum < 0.30 else "#111111"
+                color,_ = heat_ink(r)
                 t = ax.text(j, i, txt, ha="center", va="center", fontsize=8.5, color=color)
                 t.set_gid(f"data-cell-{i}-{j}")
             cells.append(dict(row=variables[i], col=variables[j], r=round(r, 6), n=counts[i][j]))
@@ -404,14 +491,18 @@ def render_heatmap(rows, c, out, profile, config_parent):
     if profile:
         caption += f" Source {profile['source']}. Input {profile['n']} records."
     marks = dict(kind="heatmap", series=[], variables=variables, method=method, matrix=matrix,
+                 contrast=heat_contrast(matrix,annot),
                  n_matrix=counts, cells=cells, limits=[-1.0, 1.0], cmap="cividis",
                  source_indices=[r["index"] for r in records], ids=[r["id"] for r in records],
                  source_pairs={f"{variables[i]}|{variables[j]}": used[variables[i], variables[j]] for i in range(k) for j in range(k)})
+    write_source_data(out / "source_data.csv", rows, range(1, len(rows) + 1), plot_fields(c, profile["fields"]))
     _export(fig, ax, c, out, dpi, width, height, font, marks, caption)
     return marks
 
 
 def verify_simple(actual, pts, c):
+    if actual.get("palette") != check_palette([s["color"] for s in actual["series"]]):
+        raise ValueError("palette audit mismatch")
     names = [s["group"] for s in actual["series"]]
     if names != c.get("order", sorted({p["group"] for p in pts})):
         raise ValueError("groups")
@@ -430,7 +521,14 @@ def verify_simple(actual, pts, c):
             if got != v and (v is None or got is None or not math.isclose(got, v, rel_tol=1e-11, abs_tol=1e-12)):
                 raise ValueError("summary mismatch: " + k)
         if actual["kind"] == "bar":
-            stat = s["stat"]
+            stat = c.get("stat","mean")
+            error = c.get("error","sd" if stat=="mean" else "none")
+            if (s.get("stat"),s.get("error"),actual.get("stat"),actual.get("error")) != (stat,error,stat,error):
+                raise ValueError("bar settings mismatch")
+            if stat!="mean" and error!="none" or error=="none" and s.get("error_half") is not None:
+                raise ValueError("invalid bar error for statistic")
+            if s.get("x")!=[j] or s.get("y")!=[s.get("value")]:
+                raise ValueError("bar coordinate mismatch")
             want = mean(ys) if stat == "mean" else median(ys) if stat == "median" else math.fsum(ys) if stat == "sum" else float(len(ys))
             if not math.isclose(s["value"], want, rel_tol=1e-11, abs_tol=1e-12):
                 raise ValueError("bar statistic mismatch")
@@ -483,6 +581,27 @@ def review_svg(path, marks):
     for j, s in enumerate(marks["series"]):
         color = s["color"].lower()
         if kind == "bar":
+            error_node = by_id.get(f"error-bar-{j}")
+            if (error_node is None) != (s.get("error_half") is None):
+                raise ValueError("SVG geometry: error interval missing or unexpected")
+            if error_node is not None:
+                path_node=error_node.find(SVG+"path")
+                window=by_id["plot-window"].find(SVG+"path")
+                def nums(el):
+                    if el is None: raise ValueError("SVG geometry: missing path")
+                    return list(map(float,re.findall(r"[-+]?(?:\d*\.)?\d+(?:[eE][-+]?\d+)?",el.get("d",""))))
+                bounds=nums(window)
+                line=nums(path_node)
+                if len(bounds)<8 or len(line)!=4 or error_node.get("transform") or path_node.get("transform"):
+                    raise ValueError("SVG geometry: error interval shape")
+                ymin,ymax=marks["ylim"]
+                xmin,xmax=marks["xlim"]
+                x=min(bounds[::2])+(j-xmin)/(xmax-xmin)*(max(bounds[::2])-min(bounds[::2]))
+                top,bottom=min(bounds[1::2]),max(bounds[1::2])
+                for (u,v),yval in zip((line[:2],line[2:]),(s["value"]-s["error_half"],s["value"]+s["error_half"])):
+                    expected=bottom-(yval-ymin)/(ymax-ymin)*(bottom-top)
+                    if not (math.isfinite(u) and math.isfinite(v) and abs(x-u)<.01 and abs(v-expected)<.01):
+                        raise ValueError("SVG geometry: bar error endpoints")
             nodes = [by_id.get(f"data-bar-{j}-{k}") for k in range(len(s["x"]))]
             if any(n is None for n in nodes):
                 raise ValueError("SVG geometry: missing bar")
@@ -510,11 +629,19 @@ def verify_heatmap(src, out, config, c, manifest, marks):
     rows, meta = read(src, c)
     if any(manifest.get(k) != v for k, v in meta.items()):
         raise ValueError("source drift")
+    if "source_data.csv" not in manifest["files"]:
+        raise ValueError("incomplete manifest")
+    check_source_data(out / "source_data.csv", rows, range(1, len(rows) + 1), plot_fields(c, meta["fields"]))
     if c.get("mirror"):
         compare = reconcile(rows, c, config.parent if config else src.parent)
         if "comparison.json" not in manifest["files"] or not compare["match"] or compare != json.loads((out / "comparison.json").read_text(encoding="utf8")):
             raise ValueError("mirror drift")
     variables, matrix, counts, used, method, records = parse_matrix(rows, c)
+    annot=c.get("annot",True)
+    if (manifest.get("kept"),manifest.get("excluded"))!=(len(rows),0) or len(rows)!=c.get("expected_rows",len(rows)):
+        raise ValueError("heatmap input size")
+    if marks.get("kind")!="heatmap" or marks.get("series")!=[] or marks.get("limits")!=[-1,1] or marks.get("cmap")!="cividis":
+        raise ValueError("heatmap scale or kind")
     if marks.get("variables") != variables or marks.get("method") != method or marks.get("n_matrix") != counts:
         raise ValueError("heatmap structure mismatch")
     for i in range(len(variables)):
@@ -522,15 +649,50 @@ def verify_heatmap(src, out, config, c, manifest, marks):
             a, b = matrix[i][j], marks["matrix"][i][j]
             if a is None or b is None or not math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-9):
                 raise ValueError("heatmap r mismatch")
+    dim=len(variables)
+    pairs={a+"|"+b:used[a,b] for a in variables for b in variables}
+    if (marks.get("source_pairs")!=pairs or marks.get("ids")!=[row["id"] for row in records]
+        or marks.get("source_indices")!=[row["index"] for row in records]):
+        raise ValueError("heatmap pair lineage mismatch")
+    expected=[dict(row=a,col=b,n=counts[i][j],r=round(matrix[i][j],6))
+              for i,a in enumerate(variables) for j,b in enumerate(variables)]
+    if marks.get("cells")!=expected or marks.get("contrast")!=heat_contrast(matrix,annot):
+        raise ValueError("heatmap cell count, correlation or contrast mismatch")
     root = ET.parse(out / "figure.svg").getroot()
     SVG = "{http://www.w3.org/2000/svg}"
     if root.tag != SVG + "svg":
         raise ValueError("SVG geometry: document")
     text_nodes = ["".join(t.itertext()) for t in root.iter(SVG + "text")]
     for v in variables:
-        if v not in text_nodes:
+        if text_nodes.count(v)<2:
             raise ValueError("SVG geometry: missing variable label " + v)
-    cell_ids = {e.get("id") for e in root.iter() if e.get("id")}
-    if c.get("annot", True) and any(f"data-cell-{i}-{j}" not in cell_ids for i in range(len(variables)) for j in range(len(variables))):
-        raise ValueError("SVG geometry: missing cell annotation")
+    ids=[e.get("id") for e in root.iter() if e.get("id")]
+    nodes={e.get("id"):e for e in root.iter() if e.get("id")}
+    if len(nodes)!=len(ids) or "plot-window" not in nodes:
+        raise ValueError("SVG geometry: id collision or missing window")
+    window=nodes["plot-window"].find(SVG+"path")
+    if window is None: raise ValueError("SVG geometry: missing heatmap patch")
+    box=list(map(float,re.findall(r"[-+]?(?:\d*\.)?\d+(?:[eE][-+]?\d+)?",window.get("d",""))))
+    left,right=min(box[::2]),max(box[::2])
+    top,bottom=min(box[1::2]),max(box[1::2])
+    if sum(x.startswith("data-cell-") for x in ids)!=(dim*dim if annot else 0):
+        raise ValueError("SVG geometry: annotation count")
+    if annot:
+        for i in range(dim):
+            for j in range(dim):
+                g=nodes.get(f"data-cell-{i}-{j}")
+                texts=[] if g is None else list(g.iter(SVG+"text"))
+                if len(texts)!=1 or g.get("transform"):
+                    raise ValueError("SVG geometry: missing or moved cell annotation")
+                t=texts[0]
+                value=matrix[i][j]
+                style=dict(z.strip().split(":",1) for z in t.get("style","").split(";") if ":" in z)
+                fill=style.get("fill",t.get("fill","#000000")).strip().lower()
+                if "".join(t.itertext())!=f"{value:.3f}" or fill!=heat_ink(value)[0]:
+                    raise ValueError("SVG geometry: annotation text or color")
+                x,y=float(t.get("x","nan")),float(t.get("y","nan"))
+                if (not abs(x-left-(j+.5)*(right-left)/dim)<.1 or
+                    not abs(y-top-(i+.5)*(bottom-top)/dim)<min(5.,(bottom-top)/(2*dim)) or
+                    not re.fullmatch(r"(?:rotate\(-?0(?:\.0+)?(?:[, ]+[+\-0-9.eE]+[, ]+[+\-0-9.eE]+)?\))?",t.get("transform",""))):
+                    raise ValueError("SVG geometry: annotation position")
     print("PASS heatmap", len(records), "records", len(variables), "variables")

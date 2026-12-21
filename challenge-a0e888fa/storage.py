@@ -96,6 +96,31 @@ def repair_unit(unit,spec,units,step):
     return unit
 
 
+def source_rank(loc):
+    """Stable source order so row order never changes which duplicate is kept."""
+    try:
+        v=json.loads(loc)
+    except (TypeError,ValueError):
+        return ('2','','','',str(loc))
+    if isinstance(v,list) and len(v)==3:
+        table,row,col=v
+        r=str(row)
+        key=(0,int(r)) if re.fullmatch(r'-?[0-9]{1,128}',r) else (1,r)
+        return ('0',str(table),key,str(col),str(loc))
+    return ('1','','',str(v),str(loc))
+
+PLUSMINUS=re.compile(r'^(?P<c>[^±]+?)\s*(?:±|\+/-)\s*(?P<h>[^±]+?)$')
+
+def uncertainty_parts(text,m):
+    """Return (center,half) when plusminus is declared and text is an interval; 'invalid' if malformed."""
+    if not m.get('plusminus'): return None
+    if '±' not in text and '+/-' not in text: return None
+    hit=PLUSMINUS.fullmatch(text.strip())
+    if not hit: return 'invalid'
+    c,h=hit.group('c').strip(),hit.group('h').strip()
+    if not c or not h or any(x in y for x in ('±','+/-') for y in (c,h)): return 'invalid'
+    return c,h
+
 def code_spelling(key,m):
     """Normalize a numeric sentinel spelling with the rule's own declared syntax."""
     s=key.strip()

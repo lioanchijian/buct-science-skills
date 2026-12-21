@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory() as td:
     assert v['indices']==[1,2,3] and v["summary"][0]["mean"]==70/3
     print("PASS SQLite NULL and empty text stay distinct under exact deduplication")
     spec=m.load(cfg)
-    spec.update(kind="bar",stat="median",error="ci95")
+    spec.update(kind="bar",stat="mean",error="ci95")
     bar_cfg=home/"bar.json"
     m.save(bar_cfg,spec)
     m.run(src,bar_cfg,home/"bar")

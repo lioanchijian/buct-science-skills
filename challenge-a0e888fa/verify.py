@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from fractions import Fraction as F
 from pathlib import Path
 import unicodedata
-from storage import repair, code_spelling, decode_text
+from storage import repair, code_spelling, decode_text, source_rank, uncertainty_parts
 
 def factor(x):
     return F(str(x).strip().replace('−','-'))
@@ -56,6 +56,7 @@ def classify(r,rules):
     flags=[] if norm(u) in factors else ['unknown_unit']
     threshold=None
     canonical=None
+    half_val=None
     if blocked: flags.append(blocked)
     elif text in m.get('codes',{}): flags.append(m['codes'][text])
     elif not text: flags.append('missing')
@@ -80,31 +81,49 @@ def classify(r,rules):
                 expected=('>' if sign else '<')+('=' if op in ('<=','>=','≤','≥') else '')
                 threshold=expected,scale*limit+offset
     else:
-        try: val=frac(text,m)
-        except ValueError: flags.append('parse_error')
+        split=uncertainty_parts(text,m)
+        if split=="invalid": flags.append('parse_error')
         else:
-            canonical=val
-            if m.get('numeric_codes'):
-                for k,reason in m.get('codes',{}).items():
-                    try: code=frac(code_spelling(k,m),m)
-                    except ValueError: continue
-                    if val==code:
-                        flags.append(reason)
-                        break
+            try:
+                val=frac(split[0] if split else text,m)
+                if split:
+                    half_val=frac(split[1],m)
+                    if half_val<0: raise ValueError('half')
+            except ValueError: flags.append('parse_error')
+            else:
+                reason_code=m.get('codes',{}).get(split[0]) if split else None
+                if not reason_code and m.get('numeric_codes'):
+                    for k,reason in m.get('codes',{}).items():
+                        try: code=frac(code_spelling(k,m),m)
+                        except ValueError: continue
+                        if val==code:
+                            reason_code=reason
+                            break
+                if split and m['plusminus']=='hold':
+                    flags.append(reason_code or 'uncertainty')
+                else:
+                    canonical=val
+                    if reason_code: flags.append(reason_code)
     got=None if not r["limit_op"] and not r["limit_value"] else (r["limit_op"],F(r["limit_value"]))
     require(got==threshold,r["source"]+" threshold")
     require((not r['normalized'] and canonical is None) or (r['normalized'] and F(r['normalized'])==canonical),
             r["source"]+" normalized")
     if flags:
         require(not any(r[k] for k in ["scale","offset","steps"]),r["source"]+" unexpected conversion")
+        require(r['uncertainty_half']=='',r["source"]+" unexpected uncertainty half")
         return flags,None
     a,b=factors[norm(u)]
     v=val*factor(a)+factor(b)
     expected_steps=[('trim',r['value']!=r['value'].strip()),('minus','−' in text),
                     ('decimal_comma',',' in text),('exponent','e' in text.lower()),
+                    ('uncertainty',half_val is not None),
                     ('unit_normalize',u!=norm(u) or r['unit']!=r['unit'].strip()),
                     ('unit_map',norm(u)!=norm(m['target'])),('affine',(factor(a),factor(b))!=(1,0))]
     require(r["steps"]=="|".join(k for k,yes in expected_steps if yes),r['source']+' steps')
+    if half_val is not None:
+        require(r['uncertainty_half'] and F(r['uncertainty_half'])==abs(factor(a))*half_val,r['source']+' uncertainty half')
+    else:
+        require(r['uncertainty_half']=='',r['source']+' uncertainty half')
     if 'min' in m and (v<factor(m['min']) or (v==factor(m['min']) and m.get('open_min'))):flags.append('below_min')
     if 'max' in m and (v>factor(m['max']) or (v==factor(m['max']) and m.get('open_max'))):flags.append('above_max')
     if 'allowed' in m and v not in map(factor,m['allowed']): flags.append('domain')
@@ -177,7 +196,7 @@ def verify(p):
     verify_qc(log,cfg,events)
     require(q['relation_checks']==Counter(e['status'] for e in events),'relation counts')
     require(len(raw) == len(log) == len({r["source"] for r in log}), "input coverage")
-    require(q['empty']==(not raw) and q['engine']=='2.3','version or empty status')
+    require(q['empty']==(not raw) and q['engine']=='2.5','version or empty status')
     require(q['source_encoding']==decode_text(p/'cells.csv')[1],'source encoding')
     groups = defaultdict(list)
     metrics = defaultdict(list)
@@ -202,7 +221,9 @@ def verify(p):
             continue
         m = rules[r["metric"]]
         [(a, b)] = [pair for u, pair in m["units"].items() if norm(u) == norm(r["parsed_unit"])]
-        text = r["parsed_value"].strip().replace("−", "-")
+        raw = r["parsed_value"].strip().replace("−", "-")
+        split_u = uncertainty_parts(raw, m)
+        text = (split_u[0] if split_u not in (None, "invalid") else raw)
         if m.get("decimal") == ",":
             text = text.replace(",", ".")
         value = F(r["candidate"])
@@ -226,15 +247,17 @@ def verify(p):
                 require(value in map(factor, m["allowed"]), loc)
     for k, group in groups.items():
         valid = [r for r in group if r["qc"] == "ok"]
-        values = {F(r["candidate"]) for r in valid}
+        values = {(F(r["candidate"]),F(r["uncertainty_half"]) if r["uncertainty_half"] else None) for r in valid}
+        rep = min(valid, key=lambda r: source_rank(r["source"])) if valid and len(values) <= 1 else None
+        anchor = min(valid or group, key=lambda r: source_rank(r["source"]))["source"]
         for r in group:
-            link=valid[0]["source"] if r["action"]=="duplicate" else group[0]["source"] if len(group)>1 else ""
+            link=(rep["source"] if r["action"]=="duplicate" else anchor) if len(group)>1 else ""
             require(r["link"]==link,r["source"]+" group link")
-        for i, r in enumerate(valid):
-            expected = "conflict" if len(values) > 1 else ("duplicate" if i else "keep")
+        for r in valid:
+            expected = "conflict" if len(values) > 1 else ("keep" if r is rep else "duplicate")
             require(r["action"] == expected, k)
             if expected == "duplicate":
-                require(r["link"] == valid[0]["source"], k)
+                require(r["link"] == rep["source"], k)
             if expected == "keep":
                 require(r["clean"] == r["candidate"], k)
     expected = [

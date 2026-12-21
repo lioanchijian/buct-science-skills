@@ -4,7 +4,7 @@ import json, sys
 from collections import Counter
 from math import isclose, floor
 from xml.etree import ElementTree as ET
-from source import read, prepare, sha, reconcile
+from source import plot_fields, read, prepare, sha, reconcile, check_source_data
 from svg_review import review
 import charts
 from statistics import fmean,stdev
@@ -24,7 +24,7 @@ def check(src, out, config=None):
     if any(m.get(k) != v for k, v in meta.items()):
         raise ValueError("source drift")
     files=set(m["files"])
-    common={"settings.json","marks.json","figure.svg","figure.pdf","figure.png","gray.png","caption.txt"}
+    common={"settings.json","marks.json","figure.svg","figure.pdf","figure.png","gray.png","caption.txt","source_data.csv"}
     if c.get("kind") == "heatmap":
         if not common<=files: raise ValueError("incomplete manifest")
         charts.verify_heatmap(src, out, config, c, m, actual)
@@ -57,6 +57,9 @@ def check(src, out, config=None):
     kind = actual["kind"]
     if kind != c.get("kind", "scatter" if c.get("x") else "interval"):
         raise ValueError("kind")
+    if actual.get("palette") != charts.check_palette([s["color"] for s in actual["series"]]):
+        raise ValueError("palette audit mismatch")
+    check_source_data(out / "source_data.csv", rows, [p["index"] for p in pts], plot_fields(c, meta["fields"]))
     simple = kind in charts.SIMPLE
     for i, s in enumerate(groups):
         selection = [p for p in pts if p["group"] == s["group"]]

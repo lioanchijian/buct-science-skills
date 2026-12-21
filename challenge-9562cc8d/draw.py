@@ -9,15 +9,15 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib import font_manager
 from PIL import Image
-from source import read, save, sha, prepare, by_group, reconcile
+from source import plot_fields, read, save, sha, prepare, by_group, reconcile, write_source_data
 import charts
 
 STYLE = [
-    ("#125383", "o", "-"),
-    ("#b34418", "s", "--"),
-    ("#007567", "^", "-."),
-    ("#7e487e", "D", ":"),
-    ("#71510b", "X", (0, (5, 2, 1, 2, 1, 2))),
+    ("#0072B2", "o", "-"),
+    ("#CC8B00", "s", "--"),
+    ("#009E73", "^", "-."),
+    ("#B1578F", "D", ":"),
+    ("#C9570F", "X", (0, (5, 2, 1, 2, 1, 2))),
 ]
 
 
@@ -211,6 +211,7 @@ def render(points, c, out, profile=None):
             font=font,
             axes="linear",
             xlim=list(ax.get_xlim()), ylim=list(ax.get_ylim()),
+            palette=charts.check_palette([s["color"] for s in mappings]),
             python=platform.python_version(),
             matplotlib=mpl.__version__,
         ),
@@ -257,6 +258,7 @@ def run(src, config, out):
         return
     pts, log = prepare(rows, c)
     save(out / "rows.json", log)
+    write_source_data(out / "source_data.csv", rows, [p["index"] for p in pts], plot_fields(c, meta["fields"]))
     save(out / "settings.json", c)
     marks = render(pts, c, out, meta)
     if sorted(i for s in marks for i in s["source_indices"]) != [p["index"] for p in pts]:

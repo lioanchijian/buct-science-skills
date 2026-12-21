@@ -11,7 +11,7 @@ FILES = [
     "audit/quality.json","audit/rules.json","audit/cells.csv","audit/ledger.csv","audit/clean.csv",
     "audit/relations.json","records.csv","changes.csv","quality.md",
 ]
-COLUMNS = ["metric","clean","target","action","qc","limit_op","limit_value"]
+COLUMNS = ["metric","clean","target","action","qc","limit_op","limit_value","uncertainty_half"]
 
 
 def read(path):
@@ -103,7 +103,8 @@ def report_text(q,manifest,ledger):
             "records.csv 按原序保留所有行。每列的 clean 只含保留值。按业务键比较时检查来源和单位，"
             "不同指标可能有不同的可用行。禁止把不同记录的格子拼成一条实测记录。",
             "changes.csv 列出改写或未被保留的格子。完整原值、理由与代表格见 audit/ledger.csv。"
-            "删失界限单列保存，不替代实测值。未填补缺失，不能用汇总表还原个体分布。",
+            "删失界限单列保存。uncertainty_half 使用目标单位，只有 keep 行可与 clean 配对使用。"
+            "空白半宽表示未提供或未换算，不能视为零。未填补缺失，不能用汇总表还原个体分布。",
             "使用前对照原始工单与数据字典复核规则、未决冲突和覆盖范围。",""]
     return "\n".join(lines)
 

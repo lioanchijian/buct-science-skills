@@ -2,6 +2,7 @@
 import json
 import math
 import platform
+import re
 import warnings
 from statistics import mean, median, stdev
 
@@ -16,13 +17,67 @@ from PIL import Image
 from source import read, save, sha, by_group, reconcile, cell
 
 STYLE = [
-    ("#125383", "o", "-"),
-    ("#b34418", "s", "--"),
-    ("#007567", "^", "-."),
-    ("#7e487e", "D", ":"),
-    ("#71510b", "X", (0, (5, 2, 1, 2, 1, 2))),
+    ("#0072B2", "o", "-"),
+    ("#CC8B00", "s", "--"),
+    ("#009E73", "^", "-."),
+    ("#B1578F", "D", ":"),
+    ("#C9570F", "X", (0, (5, 2, 1, 2, 1, 2))),
 ]
 SIMPLE = ("bar", "box", "hist")
+
+def _rgb(h):
+    return [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+
+
+def _linear(c):
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+_CVD = {
+    "deuteranopia": [[0.29275, 0.70725, 0], [0.29275, 0.70725, 0], [0, 0, 1]],
+    "protanopia": [[0.1451, 0.8549, 0], [0.1451, 0.8549, 0], [0, 0, 1]],
+}
+
+
+def _simulate(color, matrix):
+    r = [_linear(x) for x in _rgb(color)]
+    out = [sum(matrix[i][j] * r[j] for j in range(3)) for i in range(3)]
+    return [12.92 * x if x <= 0.0031308 else 1.055 * x ** (1 / 2.4) - 0.055 for x in out]
+
+
+def _min_distance(colors):
+    if len(colors) < 2:
+        return 255.0
+    best = float("inf")
+    for i, a in enumerate(colors):
+        for b in colors[i + 1:]:
+            best = min(best, sum((x - y) ** 2 for x, y in zip(a, b)) ** 0.5 * 255)
+    return best
+
+
+def _lstar(color):
+    r, g, b = [_linear(x) for x in _rgb(color)]
+    y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    return 116 * y ** (1 / 3) - 16 if y > 0.008856 else 903.3 * y
+
+
+def palette_audit(colors):
+    """Pairwise RGB separation under normal, deuteranopia and protanopia vision plus L* span."""
+    rgb = [_rgb(c) for c in colors]
+    return dict(
+        normal=round(_min_distance(rgb), 2),
+        deuteranopia=round(_min_distance([_simulate(c, _CVD["deuteranopia"]) for c in colors]), 2),
+        protanopia=round(_min_distance([_simulate(c, _CVD["protanopia"]) for c in colors]), 2),
+        luminance_range=round(max(map(_lstar, colors)) - min(map(_lstar, colors)), 2) if len(colors) > 1 else 100.0,
+    )
+
+
+def check_palette(colors):
+    report = palette_audit(colors)
+    if (report["normal"] < 40 or report["deuteranopia"] < 25 or report["protanopia"] < 25
+            or (len(colors) > 1 and report["luminance_range"] < 10)):
+        raise ValueError("palette separation below threshold: " + json.dumps(report))
+    return report
 
 
 def q3(vals):
@@ -128,6 +183,8 @@ def render_simple(points, c, out, profile, kind):
         error = c.get("error", "sd" if stat == "mean" else "none")
         if error not in ("sd", "se", "ci95", "none"):
             raise ValueError("bar error must be sd, se, ci95 or none")
+        if stat != "mean" and error != "none":
+            raise ValueError("sd, se and t intervals apply only to the mean; use error=none for other statistics")
         values, errs, ns = [], [], []
         for j, (name, g) in enumerate(groups):
             ys = [p["y"] for p in g]
@@ -159,8 +216,14 @@ def render_simple(points, c, out, profile, kind):
             color, marker, _ = STYLE[j]
             kw = dict(width=0.62, color=color, edgecolor="white", linewidth=0.8, label=f"{name}  (n={n})")
             if e is not None:
-                kw.update(yerr=[[0], [e]], error_kw=dict(ecolor="#172b3d", capsize=3, lw=1.0))
+                kw.update(yerr=[[e], [e]], error_kw=dict(ecolor="#172b3d", capsize=3, lw=1.0))
             bars = ax.bar([j], [v], **kw)
+            if e is not None:
+                vertical = bars.errorbar.lines[2][0]
+                a,b = vertical.get_segments()[0]
+                if not np.allclose((a,b), ((j,v-e),(j,v+e)), rtol=1e-12, atol=1e-12):
+                    raise ValueError("error interval geometry")
+                vertical.set_gid(f"error-bar-{j}")
             for k, patch in enumerate(bars.patches):
                 patch.set_gid(f"data-bar-{j}-{k}")
             lo, med, hi = q3(ys)
@@ -177,7 +240,10 @@ def render_simple(points, c, out, profile, kind):
         ax.set_xlabel(c.get("xlabel", c.get("group", "Group")))
         ax.set_ylabel(ylab)
         ax.grid(axis="y", color="#dbe1e5", lw=0.55)
-        caption = (f"{ylab}. Bars show the {stat} per category, error bars show {error} (omitted when n=1). "
+        explanation = {"none":"No error bars.", "sd":"Bars include ±1 sample standard deviation.",
+                       "se":"Bars include ±1 standard error of the mean.",
+                       "ci95":"Bars include a two-sided 95% Student t interval for each mean (independent observations)."}[error]
+        caption = (f"{ylab}. Bars show the {stat} per category. {explanation} "
                    + ", ".join(f"{s['group']} (n={s['n']})" for s in mappings) + ".")
         marks = dict(kind="bar", series=mappings, stat=stat, error=error)
     elif kind == "box":
@@ -277,6 +343,7 @@ def render_simple(points, c, out, profile, kind):
         caption += " Displayed values are " + ", ".join(f"{s['group']} {s['value']:.6g}" for s in mappings) + "."
     if kind == "box":
         caption += " Medians are " + ", ".join(f"{s['group']} {s['summary']['median']:.6g}" for s in mappings) + "."
+    marks["palette"] = check_palette([s["color"] for s in mappings])
     _export(fig, ax, c, out, dpi, width, height, font, marks, caption)
     return mappings
 
@@ -412,6 +479,8 @@ def render_heatmap(rows, c, out, profile, config_parent):
 
 
 def verify_simple(actual, pts, c):
+    if actual.get("palette") != check_palette([s["color"] for s in actual["series"]]):
+        raise ValueError("palette audit mismatch")
     names = [s["group"] for s in actual["series"]]
     if names != c.get("order", sorted({p["group"] for p in pts})):
         raise ValueError("groups")
@@ -430,7 +499,14 @@ def verify_simple(actual, pts, c):
             if got != v and (v is None or got is None or not math.isclose(got, v, rel_tol=1e-11, abs_tol=1e-12)):
                 raise ValueError("summary mismatch: " + k)
         if actual["kind"] == "bar":
-            stat = s["stat"]
+            stat = c.get("stat","mean")
+            error = c.get("error","sd" if stat=="mean" else "none")
+            if (s.get("stat"),s.get("error"),actual.get("stat"),actual.get("error")) != (stat,error,stat,error):
+                raise ValueError("bar settings mismatch")
+            if stat!="mean" and error!="none" or error=="none" and s.get("error_half") is not None:
+                raise ValueError("invalid bar error for statistic")
+            if s.get("x")!=[j] or s.get("y")!=[s.get("value")]:
+                raise ValueError("bar coordinate mismatch")
             want = mean(ys) if stat == "mean" else median(ys) if stat == "median" else math.fsum(ys) if stat == "sum" else float(len(ys))
             if not math.isclose(s["value"], want, rel_tol=1e-11, abs_tol=1e-12):
                 raise ValueError("bar statistic mismatch")
@@ -483,6 +559,27 @@ def review_svg(path, marks):
     for j, s in enumerate(marks["series"]):
         color = s["color"].lower()
         if kind == "bar":
+            error_node = by_id.get(f"error-bar-{j}")
+            if (error_node is None) != (s.get("error_half") is None):
+                raise ValueError("SVG geometry: error interval missing or unexpected")
+            if error_node is not None:
+                path_node=error_node.find(SVG+"path")
+                window=by_id["plot-window"].find(SVG+"path")
+                def nums(el):
+                    if el is None: raise ValueError("SVG geometry: missing path")
+                    return list(map(float,re.findall(r"[-+]?(?:\d*\.)?\d+(?:[eE][-+]?\d+)?",el.get("d",""))))
+                bounds=nums(window)
+                line=nums(path_node)
+                if len(bounds)<8 or len(line)!=4 or error_node.get("transform") or path_node.get("transform"):
+                    raise ValueError("SVG geometry: error interval shape")
+                ymin,ymax=marks["ylim"]
+                xmin,xmax=marks["xlim"]
+                x=min(bounds[::2])+(j-xmin)/(xmax-xmin)*(max(bounds[::2])-min(bounds[::2]))
+                top,bottom=min(bounds[1::2]),max(bounds[1::2])
+                for (u,v),yval in zip((line[:2],line[2:]),(s["value"]-s["error_half"],s["value"]+s["error_half"])):
+                    expected=bottom-(yval-ymin)/(ymax-ymin)*(bottom-top)
+                    if not (math.isfinite(u) and math.isfinite(v) and abs(x-u)<.01 and abs(v-expected)<.01):
+                        raise ValueError("SVG geometry: bar error endpoints")
             nodes = [by_id.get(f"data-bar-{j}-{k}") for k in range(len(s["x"]))]
             if any(n is None for n in nodes):
                 raise ValueError("SVG geometry: missing bar")

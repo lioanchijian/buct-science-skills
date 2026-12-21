@@ -22,7 +22,7 @@ CSV 要有唯一表头，默认 UTF-8 兼容 BOM，encoding 和 delimiter 可改
 | dedup_exact | 默认 false，开启时只去掉字段完全相同的后续记录 |
 | xlabel、ylabel、title | 轴标需含实际单位，title 可省略 |
 | kind | scatter 关系图，line 有序折线，ecdf 累积分布，interval 中位数及四分位区间，bar 分组汇总条形，box 箱线，hist 直方图 |
-| stat、error | 仅 bar：stat 取 mean/median/sum/count（默认 mean）；error 取 sd/se/ci95/none（stat 为 mean 时默认 sd，否则 none），误差线需每组至少 2 个观测 |
+| stat、error | 仅 bar：stat 取 mean/median/sum/count（默认 mean）；error 取 sd/se/ci95/none（仅 mean 可带误差线，默认 sd，其他统计量固定 none），误差线需每组至少 2 个观测 |
 | bins、density | 仅 hist：bins 取正整数或 numpy 规则名（默认 auto），density 为真时纵轴为密度 |
 | points | 仅 box，默认 true，叠加每个保留观测；false 时只显示箱与离群点 |
 | font、size_mm、dpi | 已安装的完整字体名、宽高毫米数与至少 300 的像素密度 |
@@ -33,3 +33,5 @@ CSV 要有唯一表头，默认 UTF-8 兼容 BOM，encoding 和 delimiter 可改
 示例规程第二节规定 ND 缺失，负响应不在合法域内，数值 0 合法。11 行有 8 行进入分析，其中 A 和 B 各 4 行。另 3 行保留在决策日志。相同的负值记录仍分别归档。缺失或越界处理需要实际工单确认。每个配置只回答一个问题，分布图和区间图不需要 x，请删去不参与筛选的字段。数据不会自动插补或自动改变单位。无序组别超出 5 个时需分面；有序折线存在相同横坐标时需先明确聚合方式；单点组没有样本标准差。不支持直接解析二进制工作簿、复杂科学记数单位或复合表头。
 
 在结果变化时保留旧输入及映射版本，增加边界样例后复测。不要将日志中的原始行公开。实际交付需按数据许可脱敏。
+
+只有均值柱可选双侧误差线。sd 表示样本标准差，se 表示均值标准误，ci95 使用双侧 t 区间，须说明观测独立性和分布假设。中位数、总和与计数使用 error=none。 复核器同时检查每组标记和 SVG 两端位置。配色距离是基于当前模拟矩阵的筛查值，不能涵盖所有视觉差异，仍须核对灰度图。

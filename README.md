@@ -22,7 +22,7 @@
 ```sh
 cd challenge-a0e888fa
 python -B table.py faults.csv faults.json trial
-python -B verify.py trial/audit
+python -B verify.py trial
 python -B faultcheck.py
 ```
 
@@ -34,8 +34,8 @@ python -B faultcheck.py
 
 ## 当前版本
 
-- 数据清洗引擎为 v2.3：字母脚注不会裁切单位词尾，已知特殊码仍修复单位，数值哨兵识别声明的分组与科学计数写法；带 BOM 的 UTF-16 表自动解码并在解码后审计 NUL。
-- 科研数据可视化新增条形图、箱线图、直方图与相关热图四类内置图种，与原有四类共用行级溯源和独立复核，共八类图。
+- 数据清洗引擎为 v2.5：字母脚注不会裁切单位词尾，已知特殊码仍修复单位，数值哨兵识别声明的分组与科学计数写法；带 BOM 的 UTF-16 表自动解码并在解码后审计 NUL；plusminus 验证中心值和半宽。center 模式记录目标单位下的 uncertainty_half。半宽不同的同键测量分别隔离；等值重复组的代表格按来源定位稳定选取，不随行序变化。
+- 科研数据可视化新增条形图、箱线图、直方图与相关热图四类内置图种，与原有四类共用行级溯源和独立复核，共八类图。配色在出图时按正常、deuteranopia、protanopia 计算两两最小 RGB 距离与 L* 跨度，低于阈值拒绝导出并写入 marks.json；source_data.csv 仅含源行号和绘图映射列。逐格检查热图来源、样本量、文字及对比度。均值误差线按双侧绘制并核对 SVG 端点。
 - 统计分析新增配对秩检验（符号检验按非零差值计分母）、精确符号区间、逐一剔除影响点审计、大基数平移不变处理，以及 Holm/Bonferroni/Benjamini-Hochberg 多重校正可选。
 - 学术 PPT 编辑支持逐条拒绝坏操作并保留其余修改，讲稿改写带旧文校验，审计记录包内部件保真情况；契约暂存可识别常见字段别名。
 - 多步骤分析支持条形、箱线、直方图，SQL 复核扩展到最小最大与两遍法方差，报告附 validation 核对块，并提供独立只读 verify.py 复核检查点、统计表、图源谱系与报告证据。

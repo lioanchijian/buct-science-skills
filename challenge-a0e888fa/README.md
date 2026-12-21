@@ -1,6 +1,6 @@
 # 科研汇总表逐格核账
 
-一份可由 Agent 调用、也可在本机直接运行的清洗工具。它将每个源测量格与规则、换算过程、最终去向关联。当前版本 2.3。原始输入保持只读，输出应指向新目录。使用 Python 3.9 以上的标准库，运行时无需联网。所有样例都是为测试编写的虚构数据。
+一份可由 Agent 调用、也可在本机直接运行的清洗工具。它将每个源测量格与规则、换算过程、最终去向关联。当前版本 2.5。原始输入保持只读，输出应指向新目录。使用 Python 3.9 以上的标准库，运行时无需联网。所有样例都是为测试编写的虚构数据。
 
 ## 先看一个比例换算
 
@@ -20,7 +20,7 @@
 |---|---|
 | demo/source.snapshot、manifest.json | 原始字节、来源名、记录数和 SHA256 |
 | demo/lineage.jsonl | 每格原始业务键、规范键、原记录 ID、JSON 空值标记 |
-| demo/records.csv | 每行都在。每个测量列追加 __metric、__clean、__target、__action、__qc、__limit_op、__limit_value，双下划线前为原列名 |
+| demo/records.csv | 每行都在。每个测量列追加 __metric、__clean、__target、__action、__qc、__limit_op、__limit_value、__uncertainty_half，双下划线前为原列名 |
 | demo/changes.csv、quality.md | 非保留格和变更格的清单，按原行与测量格分开统计的报告。主键别名改动另见 lineage.jsonl |
 | demo/audit/cells.csv、rules.json | 进入数值引擎的所有格和规则快照 |
 | demo/audit/ledger.csv | 原值与单位、规范数、乘数与偏移、候选值、质控、动作、代表格及规则依据 |
@@ -33,7 +33,9 @@
 
 repair 以明确出处 ref 为前提。width 处理全角英数与常见单位、数值符号，powers 处理乘十的幂，group 校验三位分组，footnotes 只去已知尾注；字母脚注只从数字或符号后剥离，属于 `kPag` 这类单位词结尾时保留。数值为已声明的特殊码或空白时单位仍按同一规则修复并留下记录。numeric_codes 同时识别带已声明分组符与科学计数写法的等价串，需在 repair 中给出 group 或 powers。embedded_units 提供白名单，allow_embedded_only 明确允许从值中读取缺报的单位。value_recode 可声明从 latin1 或 cp1252 往返还原 UTF-8 存储错误，修复后仍需通过数字语法、字典与 QC。unit_recode 仅在编码往返且结果命中字典时恢复单位。unit_aliases 指定单位别名，value_aliases 只能恢复为已声明的缺失码。missing_labels 决定除原始空白外的缺失统计范围。未检出和删失默认不混入缺失。
 
-relations 在去重前同时比较同一行内可用的两个测量列，按 id、ref、left、op、right 指定规则。op 支持 <、<=、==、>=、>。两列不能直接比较时记录 unavailable，违例默认隔离这两格。hold 可设为 left、right 或 both，table 可限定来源表。不要按观察结果猜测单位、量级或对调端点。
+plusminus 声明后，原文形如 12.3 ± 0.5 或 12.3 +/- 0.5 的区间被单独识别。hold 验证两段后标记 uncertainty 并保留原串；center 按工单取中心值入账，半宽乘单位倍率的绝对值记入 ledger 的 uncertainty_half 列。两段都须是合法数值且半宽非负，畸形区间记 parse_error；未声明 plusminus 时仍按解析失败处理。
+
+仅当同一业务键和指标下，中心值和半宽换算后均相同，才允许合并。缺失半宽与零半宽分别处理。按原行查看 records.csv 的 __uncertainty_half，按来源定位回查 ledger.csv。有效等值组中，代表格与 link 目标按来源定位的稳定排序选取，不随 CSV 行序变化；clean.csv 仍按输入顺序列出保留格。relations 在去重前同时比较同一行内可用的两个测量列，按 id、ref、left、op、right 指定规则。op 支持 <、<=、==、>=、>。两列不能直接比较时记录 unavailable，违例默认隔离这两格。hold 可设为 left、right 或 both，table 可限定来源表。不要按观察结果猜测单位、量级或对调端点。
 
 复制 wide.json 并按数据字典重写配置。layout.table 用稳定表名，keys 包含能区分观察的所有字段，id 是用于定位的原记录编号列。记录序号从 1 开始，指解析后的逻辑记录。aliases 只做确切匹配。每个 measurements 项提供 value 列以及 metric 和 unit。常量用 metric、unit，随行变化用 metric_column、unit_column。源单位缺报时切勿按常见量纲推测。
 
