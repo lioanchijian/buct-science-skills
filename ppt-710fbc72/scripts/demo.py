@@ -30,6 +30,16 @@ def fixture(d):
     return path
 
 def check(d):
+    probe=Presentation()
+    sheet=probe.slides.add_slide(probe.slide_layouts[6])
+    narrow=sheet.shapes.add_textbox(Pt(72),Pt(72),Pt(86),Pt(21.6))
+    narrow.text_frame.text='This deliberately long sentence cannot fit in the tiny box without overflowing the frame.'
+    other=sheet.shapes.add_textbox(Pt(100),Pt(80),Pt(144),Pt(72))
+    other.text_frame.text='overlap'
+    alerts=geometry(sheet,probe)
+    assert any(len(a)>2 and a[1]=='text overflow risk' for a in alerts),alerts
+    assert any(len(a)>3 and a[2]=='check overlap' for a in alerts),alerts
+    print('PASS geometry reports overlapping shapes and estimated text overflow')
     path=fixture(d)
     out=d/'run'
     meta=build(path,out)

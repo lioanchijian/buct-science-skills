@@ -83,3 +83,12 @@ with tempfile.TemporaryDirectory() as td:
     assert ev["validation"]["passed"] and len(ev["summary"])==2
     assert m.load(home/"bar/03_analysis/sql_review.json")["variance_check"]=="passed"
     print("PASS bar chart shares the summary table, SQL range/variance checks and validation block")
+    for kind,extra in [("box",{}),("hist",{"density":True,"bins":4})]:
+        spec=m.load(cfg); spec.update(kind=kind,**extra)
+        if kind=="hist": spec.pop("x"); spec.pop("xlabel")
+        kcfg=home/(kind+".json"); m.save(kcfg,spec)
+        m.run(src,kcfg,home/kind)
+        mk=m.load(home/kind/"04_plot/marks.json")
+        ev2=m.load(home/kind/"05_report/evidence.json")
+        assert mk["kind"]==kind and len(mk["series"])==2 and ev2["validation"]["passed"]
+    print("PASS box and histogram charts share summary, SQL and validation checks")

@@ -206,14 +206,15 @@ def paired(x,y,a,b,rng,mode='t'):
         need(len(nz)>=1,'all paired differences are zero')
         w=s.wilcoxon(nz,zero_method='wilcox',alternative='two-sided',mode='auto')
         pos=int((nz>0).sum());neg=int((nz<0).sum())
-        sign=s.binomtest(pos,n,0.5,alternative='two-sided').pvalue
+        m=pos+neg
+        sign=s.binomtest(pos,m,0.5,alternative='two-sided').pvalue
         result=dict(test='Wilcoxon signed-rank',stat=float(w.statistic),p=float(w.pvalue),df=None,
                     difference=describe(d,a),effect='HL_shift',
                     estimate=hl_shift(d) if n<=500 else None,ci=None,
                     zeros_dropped=int(n-len(nz)),
-                    sign_test=dict(positive=pos,negative=neg,proportion=pos/n,p=float(sign),n=n,
-                                   exact_ci=sign_ci(pos,n,a)),
-                    limitation='Zero differences are dropped from the rank test and remain counted in the sign test; HL shift and sign test are additive.')
+                    sign_test=dict(positive=pos,negative=neg,proportion=pos/m,p=float(sign),n=m,
+                                   zeros_dropped=int(n-len(nz)),exact_ci=sign_ci(pos,m,a)),
+                    limitation='Zero differences are dropped from both the rank test and the sign test and reported separately; HL shift and sign test are additive.')
         if n<=80:
             result['bootstrap']=boot([d],hl_shift,rng,b,a)
         return result

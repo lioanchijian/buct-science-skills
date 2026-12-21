@@ -99,6 +99,13 @@ def test():
     assert st['positive']+st['negative']+pr['zeros_dropped']==len(x) and st['exact_ci'][0]<=st['proportion']<=st['exact_ci'][1]
     auto=paired(x,y,a,b,rng,'auto')
     assert auto['test'] in ('paired t','Wilcoxon signed-rank')
+    zx=np.array([1.,2.,3.,4.,5.,6.]); zy=np.ones(6)
+    zr=paired(zx,zy,a,b,rng,'rank')
+    assert zr['zeros_dropped']==1 and zr['sign_test']['n']==5 and np.isclose(zr['p'],0.0625) and np.isclose(zr['sign_test']['p'],0.0625)
+    wz=np.array([1.,2.,3.,4.,5.]); wy=np.array([1.,1.,3.,4.,5.])
+    zr=paired(wz,wy,a,b,rng,'rank')
+    assert zr['zeros_dropped']==4 and zr['sign_test']['n']==1 and zr['sign_test']['positive']==1
+    assert np.isclose(zr['sign_test']['p'],1.0) and zr['sign_test']['exact_ci'][0]<=0.5<=zr['sign_test']['exact_ci'][1]
     # a large shared offset must not change the mean difference or its test
     base=groups([x,y],['x','y'],'welch',a,b,rng)
     shifted=groups([x+1e9,y+1e9],['x','y'],'welch',a,b,rng)
