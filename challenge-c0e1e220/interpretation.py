@@ -24,7 +24,8 @@ def contrast(z,level):
     if z.get('df') is not None: lines[0]+="，自由度 "+fmt(z['df'])
     lines[0]+=f"，双侧或总体检验 p {prob(z.get('p'))}。"
     if "holm" in z:
-        lines.append(f"- 同族 {z['family_size']} 项，Holm 校正 p {prob(z['holm'])}。")
+        label={'holm':'Holm','bonferroni':'Bonferroni','bh':'Benjamini-Hochberg'}.get(z.get('correction','holm'),z.get('correction','holm'))
+        lines.append(f"- 同族 {z['family_size']} 项，{label} 校正 p {prob(z['holm'])}。")
     effect=z['effect']
     point=z['estimate']
     note=f"- {effect} 为 {fmt(point)}"
@@ -84,7 +85,8 @@ def write_report(folder):
             z=j["result"]
             lines+=contrast(z,level)
             if z.get('pairwise'):
-                lines+=["","组间比较在本次总体检验内单独使用 Holm 校正。"]
+                label={'holm':'Holm','bonferroni':'Bonferroni','bh':'Benjamini-Hochberg'}.get(r.get('correction','holm'),r.get('correction','holm'))
+                lines+=["",f"组间比较在本次总体检验内单独使用 {label} 校正。"]
                 for row in z['pairwise']: lines+=contrast(row,level)
             if z.get('holm') is not None:
                 passes=z["holm"]<r["alpha"]

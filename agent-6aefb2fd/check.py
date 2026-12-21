@@ -92,3 +92,14 @@ with tempfile.TemporaryDirectory() as td:
         ev2=m.load(home/kind/"05_report/evidence.json")
         assert mk["kind"]==kind and len(mk["series"])==2 and ev2["validation"]["passed"]
     print("PASS box and histogram charts share summary, SQL and validation checks")
+    from verify import verify as verify_run
+    checked=verify_run(home/"bar")
+    assert checked["checked"] and checked["kept"]==8 and checked["groups_checked"]==["A","B"]
+    import shutil
+    bad=home/"badcheck"; shutil.copytree(home/"bar",bad)
+    target=bad/"03_analysis/summary.json"
+    data=m.load(target); data[0]["mean"]+=0.25; m.save(target,data)
+    try: verify_run(bad)
+    except ValueError as exc: assert "hash" in str(exc).lower() or "statistic" in str(exc).lower(), str(exc)
+    else: raise AssertionError("tampered summary escaped verification")
+    print("PASS standalone verifier rechecks checkpoints, SQL statistics, plot lineage and evidence; tampering rejected")

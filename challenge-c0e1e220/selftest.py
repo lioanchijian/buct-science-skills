@@ -34,6 +34,7 @@ def test():
         z=u['result']
         assert z['stat']==-2 and z['df']==8 and z['se']==1 and z['estimate']==-2
         assert abs(z['p']-.080516237957)<1.e-10 and abs(z['holm']-2*z['p'])<1.e-10
+        assert r['correction']=='holm' and z.get('correction','holm')=='holm'
         assert np.allclose(z['ci'],[-4.306004135,.306004135])
         assert v['flags'][2]['records']==[18] and v['sensitivity_n']==[5,5,5]
         assert len(v['result']['pairwise'])==3
@@ -91,6 +92,15 @@ def test():
     h=[{'p':p} for p in (.04,.03,.001)]
     holm(h)
     assert np.allclose([v['holm'] for v in h],[.06,.06,.003])
+    h=[{'p':p} for p in (.04,.03,.001)]
+    holm(h,'bonferroni')
+    assert np.allclose([v['holm'] for v in h],[.12,.09,.003])
+    h=[{'p':p} for p in (.04,.03,.001)]
+    holm(h,'bh')
+    assert np.allclose([v['holm'] for v in h],[.04,.04,.003]) and h[0]['correction']=='bh'
+    try: holm(h,'sidak')
+    except ValueError: pass
+    else: raise AssertionError('unknown correction accepted')
     # paired rank route, sign test and exact interval
     pr=paired(x,y,a,b,rng,'rank')
     w=stats.wilcoxon(x-y,zero_method='wilcox')

@@ -35,7 +35,7 @@ python demo-out/run.py demo-out/replay.json replay-out
 | fields | 按真实列名列全需分析、标识、审计的列。type 选 text / category / date / number。category 的 map 做别名归并，levels 列出允许字符串；日期提供 format；number 给 unit，比例换算可给 scale，min/max 闭区间适用于换算后的数值。无量纲需明确写 1，单位未明写 ?，先核对。转换错误或超出字典硬范围置空并审计。 |
 | missing、key、duplicates | 缺失码是去首尾空格后精确匹配的字符串，字段级 missing 可覆盖全局。key 为唯一记录键数组，可用多列，配对用对象+条件。keep 保留同值观测，未知主键用 []；drop_exact 在明确授权时按完整源行去重；drop_by_key 要求有键且整条原记录相同。同键异值或键缺失保留并阻断推断。 |
 | jobs | 必填列表。每项 y 是数值响应列；独立组给 group 与 order（字符串顺序决定差值方向，未列出的组进 outside）；配对增加 pair 对象编号；关联给 x；单变量可只给 y。test 选择见下。 |
-| alpha、seed、bootstrap、max_loss | 缺省 0.05、1729、2000 次、0.40。每项随机种子为 seed 加 1 起作业序号，绘图抖动种子 0。bootstrap 允许 200–50000，资源充足时优先提高主问题次数并复核稳定性。损失阈值是可改的质控提醒，按该项范围内缺失或未配对行占比计算，超过则暂停，须按组评估偏倚，不能当成普遍准则。 |
+| alpha、seed、bootstrap、max_loss、correction | 缺省 0.05、1729、2000 次、0.40、`holm`。`correction` 可选 `holm`、`bonferroni` 或 `bh`（Benjamini-Hochberg FDR），对全部非 `describe` 作业的 p 值在同一族内校正，结果字段 `holm` 存放校正后 p、`correction` 记录方法；`mode=auto` 与组间两两比较沿用同一设置。每项随机种子为 seed 加 1 起作业序号，绘图抖动种子 0。bootstrap 允许 200–50000，资源充足时优先提高主问题次数并复核稳定性。损失阈值是可改的质控提醒，按该项范围内缺失或未配对行占比计算，超过则暂停，须按组评估偏倚，不能当成普遍准则。 |
 
 SQLite 对照示意片段，实际运行时替换路径、表名和字段。
 

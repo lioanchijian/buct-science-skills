@@ -1,9 +1,10 @@
 # 可恢复的分析流程
 
     python -B pipeline.py demo.csv demo.json trial
+    python -B verify.py trial
     python -B pipeline.py demo.csv demo.json trial
 
-第一次顺序执行五个阶段。第二次显示五次 verified-reuse。示例里 05_report/report.md 汇总两组均值 3 和 5 mV，05_report/evidence.json 保存高精度数值和 validation 核对块。01_input 保存快照及字段，02_clean 保存决策与子集，03_analysis 保存统计表（含最小值和最大值）与独立 SQL 复查（逐组核对 n、均值、范围与两遍法方差），04_plot 保存可编辑源对应的 PDF、SVG、PNG、灰度预览及坐标表。配置可用 expected_rows 断言版本行数。
+第一次顺序执行五个阶段；verify.py 只读复核检查点哈希、依赖链、SQL 统计、图源谱系与报告证据，发现被改动的文件即报错。第二次显示五次 verified-reuse。示例里 05_report/report.md 汇总两组均值 3 和 5 mV，05_report/evidence.json 保存高精度数值和 validation 核对块。01_input 保存快照及字段，02_clean 保存决策与子集，03_analysis 保存统计表（含最小值和最大值）与独立 SQL 复查（逐组核对 n、均值、范围与两遍法方差），04_plot 保存可编辑源对应的 PDF、SVG、PNG、灰度预览及坐标表。配置可用 expected_rows 断言版本行数。
 
 每阶段在临时目录完成后再改名并记录摘要。失败时从 state.json 确认阶段，保留未完成目录，排除外部故障后重放同一命令。数据、代码、配置或主要依赖变化需用新目录。该机制检查意外变化，无法证明最初的业务口径正确。样本 SD 使用 n−1，分位数用序位 (n−1)p 的线性插值。Pearson 与含截距单变量最小二乘均按有效组内全量计算，常量自变量时返回空值。报告文件不替代正式任务要求的特定假设检验或模型。条形、箱线、直方图与散点等共用同一份有效行、分组摘要和导出检查：图上每个标记都带源行索引，复核时与 summary 的 n、均值、SD、中位数和四分位对比，不一致即拒绝报告阶段。两遍法方差在读数带有很大共同偏移时仍稳定。相关热图未内置在五阶段流程中，需要时按工单另写模块并沿用相同核验。
 

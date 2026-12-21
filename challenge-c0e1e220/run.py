@@ -313,8 +313,10 @@ def run(plan,out):
             a=cfg.get('alpha',.05)
             b=cfg.get('bootstrap',2000)
             seed=cfg.get('seed',1729)
+            corr=cfg.get('correction','holm')
             need(0<a<1 and type(b) is int and 200<=b<=50000,'alpha/draws invalid')
-            r.update(alpha=a,bootstrap=b,seed=seed)
+            need(corr in ('holm','bonferroni','bh'),'correction must be holm, bonferroni or bh')
+            r.update(alpha=a,bootstrap=b,seed=seed,correction=corr)
             need(cfg['evidence'] and cfg['design'],'cite dictionary and design')
             for f in ['run.py','inference.py','inspect_case.py','interpretation.py']:shutil.copyfile(Path(__file__).with_name(f),out/f)
             replay=cfg.copy()
@@ -352,7 +354,7 @@ def run(plan,out):
                     r['alerts'].append('job '+str(i)+' blocked: '+str(e))
                 save(out/'analysis.json',r)
             family=[job.get('result',{}) for job in r['jobs'] if job['spec']['test']!='describe']
-            holm(family)
+            holm(family,corr)
             for z in family:
                 if z and (z.get('p') is None or not np.isfinite(z['p'])):
                     r['alerts'].append(z.get('limitation','undefined p, check data'))

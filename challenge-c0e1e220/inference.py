@@ -7,12 +7,27 @@ from scipy.special import gammaln
 def need(condition,why):
     if not condition: raise ValueError(why)
 
-def holm(rows):
+CORRECTIONS=('holm','bonferroni','bh')
+def holm(rows,method='holm'):
+    """Family-wise (Holm, Bonferroni) or Benjamini-Hochberg adjusted p values."""
+    if method not in CORRECTIONS: raise ValueError('unknown correction '+str(method))
+    m=len(rows)
     good=sorted([r for r in rows if r.get("p") is not None and math.isfinite(r['p'])],key=lambda r:r['p'])
-    p=0.
-    for i,r in enumerate(good):
-        p=max(p,min(1.,r['p']*(len(rows)-i)))
-        r.update(holm=p,family_size=len(rows))
+    if method=='bonferroni':
+        for r in good: r['holm']=min(1.,r['p']*m)
+    elif method=='holm':
+        adj=0.
+        for i,r in enumerate(good):
+            adj=max(adj,min(1.,r['p']*(m-i)))
+            r['holm']=adj
+    else:
+        adj=1.
+        for i in range(len(good)-1,-1,-1):
+            r=good[i]
+            adj=min(adj,r['p']*m/(i+1))
+            r['holm']=min(1.,adj)
+    for r in good: r.update(family_size=m,correction=method)
+    return good
 
 def ci(est,se,df,alpha):
     d=s.t.ppf(1-alpha/2,df)*se
