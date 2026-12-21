@@ -1,8 +1,45 @@
 """Preserve units and numeric display separately from stored data."""
 from pptx.oxml.ns import qn
 from pptx.chart.data import CategoryChartData
-from pptx.enum.chart import XL_LEGEND_POSITION
+from pptx.enum.chart import XL_LEGEND_POSITION, XL_LABEL_POSITION
 from math import isfinite
+
+LABEL_FLAGS = ("show_category_name","show_series_name","show_value","show_legend_key","show_percentage")
+
+
+def label_spec(plot):
+    """Read plot-wide labels without creating defaults in the source XML."""
+    el=plot._element
+    if any(n.find(qn("c:dLbls")) is not None for n in el.findall(qn("c:ser"))):
+        return {"manual":"series labels"}
+    if not plot.has_data_labels:
+        return None
+    labels=plot.data_labels
+    if any(n.tag in (qn("c:dLbl"),qn("c:separator"),qn("c:delete"),qn("c:extLst"))
+           for n in labels._element):
+        return {"manual":"point labels, separators or extensions"}
+    result={k:bool(getattr(labels,k)) for k in LABEL_FLAGS}
+    return dict(result,number_format=labels.number_format,
+                number_format_is_linked=bool(labels.number_format_is_linked),
+                position=int(labels.position) if labels.position is not None else None)
+
+
+def set_labels(plot, spec):
+    if spec is None:
+        if plot.has_data_labels: plot.has_data_labels=False
+        return
+    if (not isinstance(spec,dict) or set(spec)-set(LABEL_FLAGS)-{"number_format","number_format_is_linked","position"}
+            or any(type(spec[k]) is not bool for k in (*LABEL_FLAGS,"number_format_is_linked") if k in spec)):
+        raise ValueError("Map custom chart labels explicitly, or use standard plot-level data_labels")
+    plot.has_data_labels=True
+    labels=plot.data_labels
+    for k in LABEL_FLAGS:
+        setattr(labels,k,spec.get(k,False))
+    if "number_format" in spec: labels.number_format=spec["number_format"]
+    if "number_format_is_linked" in spec: labels.number_format_is_linked=spec["number_format_is_linked"]
+    if spec.get("position") is not None:
+        pos=spec["position"]
+        labels.position=XL_LABEL_POSITION(pos) if type(pos) is int else getattr(XL_LABEL_POSITION,pos)
 
 
 def series_format(s):
@@ -20,6 +57,9 @@ def describe_chart(c):
         d["legend_position"]=int(c.legend.position)
         d["legend_inside"]=c.legend.include_in_layout
     if len(c.plots)==1 and hasattr(c.plots[0],"categories"):
+        d["data_labels"]=label_spec(c.plots[0])
+        for attr in ("gap_width","overlap"):
+            if hasattr(c.plots[0],attr): d[attr]=getattr(c.plots[0],attr)
         cats=c.plots[0].categories
         if cats.depth<=1:
             d["categories"]=[t.label for t in cats]
@@ -60,6 +100,13 @@ def data_for(spec,previous=()):
 
 
 def apply_format(chart,spec):
+    if "data_labels" in spec:
+        set_labels(chart.plots[0],spec["data_labels"])
+    for attr in ("gap_width","overlap"):
+        if attr in spec:
+            if not hasattr(chart.plots[0],attr):
+                raise ValueError("Unsupported chart property: "+attr)
+            setattr(chart.plots[0],attr,spec[attr])
     chart.has_legend=spec.get("legend",True)
     if chart.has_legend:
         if spec.get("legend_position") is not None:
@@ -86,7 +133,17 @@ def apply_format(chart,spec):
 
 def compare_native(spec,actual):
     """Identify any semantic change in the chart after saving and reopening."""
-    for key in ("title","unit","x_title","tick_format","legend","reverse_x","reverse_y"):
+    if "data_labels" in spec:
+        target=spec["data_labels"]
+        actual_labels=actual.get("data_labels")
+        if (target is None)!=(actual_labels is None):
+            raise ValueError("Chart data label visibility changed")
+        for k,v in (target or {}).items():
+            if k=="position" and isinstance(v,str): v=int(getattr(XL_LABEL_POSITION,v))
+            if actual_labels.get(k)!=v:
+                raise ValueError("Chart data label mismatch: "+k)
+    for key in ("title","unit","x_title","tick_format","legend","legend_position","legend_inside",
+                "reverse_x","reverse_y","gap_width","overlap"):
         if key in spec and spec[key]!=actual.get(key):
             raise ValueError("Chart readback changed "+key)
     if list(map(str,spec["categories"]))!=list(map(str,actual.get("categories",[]))):

@@ -7,7 +7,9 @@ def smoke(d):
     initial=read(path)
     initial['pages'][1]['blocks'][1]['chart'].update(
         title='Fig. 1, n = 6',x_title='Exposure (ms)',unit='Transmission (%)',
-        categories=['10','50'],series={'Trial A':[.425,.5525]},formats={'Trial A':'0.00%'},tick_format='0.00%')
+        categories=['10','50'],series={'Trial A':[.425,.5525]},formats={'Trial A':'0.00%'},tick_format='0.00%',
+        gap_width=94,overlap=10,
+        data_labels=dict(show_value=True,number_format='0.00%',number_format_is_linked=False,position='OUTSIDE_END'))
     write(path,initial)
     build(path,d/'v1',True)
     src=d/'v1/talk.pptx'
@@ -41,6 +43,10 @@ def smoke(d):
     chart=describe_chart(new.slides[1].placeholders[2].chart)
     assert chart['series'][0]['values']==[.425,.5525] and chart['series'][0]['number_format']=='0.00%'
     assert chart['title']=='Fig. 1, n = 6' and chart['x_title']=='Exposure (ms)' and chart['tick_format']=='0.00%'
+    original=describe_chart(Presentation(src).slides[1].placeholders[2].chart)
+    assert chart['data_labels']==original['data_labels'] and chart['data_labels']['show_value']
+    assert chart['data_labels']['number_format']=='0.00%' and not chart['data_labels']['number_format_is_linked']
+    assert (chart['gap_width'],chart['overlap'])==(94,10)
     print('PASS retained sample size, axis unit, tick format and numeric series format')
     assert new.slide_width.pt==960
     assert new.slides[1].placeholders[11].text=='Lab'

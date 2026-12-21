@@ -1,4 +1,4 @@
-# 计划接口与故障处理 · v1.0
+# 计划接口与故障处理 · v1.1
 
 Python 3.9–3.12。优先用环境预装模块，离线缺包时用获准的本地 wheel 仓库安装 `python -m pip install --no-index --find-links WHEELS -r requirements.txt`。依赖来自 PyPI 同名项目及其传递依赖。LibreOffice Impress 7+ 与目标语言字体来自运行环境，需能从 PATH 找到 soffice 或 libreoffice。脚本只读指定的正规 .pptx 和文档，不需要 Office 自动化、联网、账户或外部服务。只处理获准使用的材料，原图保留出处及使用限制。
 
@@ -27,3 +27,11 @@ Python 3.9–3.12。优先用环境预装模块，离线缺包时用获准的本
 - 每个来源含 file、loc（精确定位）、supports，PDF 必填 page（物理页从 1 起）。quote 可选，连续短原文在 PDF、TXT、MD、JSON、CSV、TSV 中检查，忽略空白、大小写和兼容字符。失败时查看版面、公式、连字符或 OCR，而非删除证据；matched 只表示文本出现。图像、公式和统计语义须人工或视觉逐项核对。
 - 输出示例结构为 talk.pptx、plan.json、pages.json、audit.json；真实导出成功另有 talk.pdf 和 page-001.png 等。audit.json 默认 partial，保留技术记录，不能直接交作 result.json。geometry、issues、missing_text_candidates 都是待看项，重叠可能属于底纹，文本顺序与字形也会影响搜索。geometry 的 `check overlap` 给出相交面积（pt²），`text overflow risk` 给出按字号与框宽估算的所需高度/框高比值，超过 1.08 时先删冗词、换布局或拆页，不要靠缩字掩盖；估算不替代逐页页图目检。audit.json 的 template_parts 记录原模板母版、版式、主题是否被改动（原部件任一变化即加 flag），notes 与输出新增的 notesMaster/theme2 只列在 added。
 - 页图过小用 PyMuPDF 提高矩阵倍率。若只有 pdftotext，可用 -layout -f N -l N 复查原文，用 pdftoppm -png 生成页图。导出失败检查磁盘、字体、LibreOffice 版本、临时配置目录和 stderr；可用环境已有实际渲染器重试并记录命令。缺失必要模块时保存页计划和已完成的证据，逐项区分 missing、unknown 和 failed。PDF 损坏或加密请求可读副本。不要把未导出的视图宣称为已检查。
+
+## 数字、图表和交付证据
+
+- 在同一个工作目录内执行构建和暂存。来源按 file、loc、page、quote 对应。给定 rect 时只在框内核对 quote，图题在框外时请为图题另列页级来源。数字边界检查会区分 5.25% 和 55.25%。扫描页和公式另行目检。
+- pages.json 的 number_review 从保存并重开的正文、表格、图表系列、页主张和讲稿提取数字。where 指示对象，source_numbers 从 1 起索引本页 sources。quote_token 表示在命中的摘句里有等值数字，check_context 表示同一摘句里可能有更正，unlinked 需查原文或补计算步骤。百分比格式的图表小数换成百分值再比对。只核数字、百分号和简单不等号，单位、分母、四舍五入、上下文、组别及显著性仍需人工核验。图号与年份也可能进入清单。图像内部的数字须另看原图。
+- 可编辑柱形图和折线图可设置整组标签。例如在 chart 下设 \`"data_labels":{"show_value":true,"number_format":"0.00%","number_format_is_linked":false,"position":"OUTSIDE_END"}\`，原数据仍写 0.5225。按图种选择有效位置。自定义逐点标签需要手工映射。重开文件后复核显示精度、标签位置、轴单位与图例。简单表格默认垂直居中，纯数值列右对齐。
+- stage.py 在复制前复查已有来源、所用模板、起始稿、图件和预览。来源文件被换过时回到原工单核对版本并重新生成。引用图以 figure- 开头的相对文件名写入交付目录，plan.json 采用对应路径，audit.json 中的 asset_sha256 和 evidence_sha256 分别核对图片和证据文件。只分发工单允许的素材。原论文、源稿和模板依照原授权提供，重跑时按记录重新定位。交付前按实际要求列明附件并核对可访问性。
+- 可选 Windows 验证环境下，已安装 PowerPoint 和 pywin32 时，对自己构建的可信文件设置 SLIDE_RENDERER=powerpoint 可后台导出。默认使用 LibreOffice。没有实际渲染结果时保留 partial，并在 exceptions 说明缺口。

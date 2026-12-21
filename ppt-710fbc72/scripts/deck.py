@@ -11,6 +11,7 @@ from pptx.oxml.ns import qn
 from pptx.enum.shapes import PP_PLACEHOLDER as PH
 from lxml import etree as ET
 from chart_info import describe_chart, data_for, apply_format, compare_native
+from claim_check import attach as attach_numbers
 
 def read(path):
     return json.loads(Path(path).read_text(encoding='utf-8-sig'))
@@ -34,6 +35,11 @@ def box(s):
 
 def inventory(s):
     d=dict(id=s.shape_id,name=s.name,pt=box(s),text=text_of(s))
+    if s._element.tag==qn('p:pic'):
+        nv=s._element.find('.//'+qn('p:cNvPr'))
+        d['alt']=nv.get('descr','') if nv is not None else ''
+        if s._element.find('.//'+qn('a:blip')+'[@'+qn('r:embed')+']') is not None:
+            d['image_sha256']=hashlib.sha256(s.image.blob).hexdigest()
     if s.is_placeholder:
         d.update(idx=s.placeholder_format.idx,kind=str(s.placeholder_format.type))
     if s.has_chart:
@@ -117,6 +123,8 @@ def put_image(sl,src,rect,name):
     pic.width,pic.height=int(pic.width*ratio),int(pic.height*ratio)
     pic.left,pic.top=x+(w-pic.width)//2,y+(h-pic.height)//2
     pic.name=name
+    node=pic._element.find('.//'+qn('p:cNvPr'))
+    if node is not None: node.set('descr',name)
     return pic
 
 def bind(slot,shape):
@@ -142,13 +150,20 @@ def insert(sl,b,slot,rect):
             raise ValueError('Supply figure number, units and caption')
         obj=put_image(sl,b['image'],rect,b['caption'])
     elif 'table' in b:
+        from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
         rows=b['table']
         if not rows or not rows[0] or len({len(r) for r in rows})!=1:
             raise ValueError('Ragged table')
         obj=sl.shapes.add_table(len(rows),len(rows[0]),*rect)
+        numeric={j for j in range(len(rows[0])) if len(rows)>1 and
+                 all(re.fullmatch(r'[\s+\-−0-9.,%‰Ee±]+',str(r[j])) for r in rows[1:])}
         for i,row in enumerate(rows):
             for j,v in enumerate(row):
-                fill(obj.table.cell(i,j).text_frame,v,b.get('pt'))
+                cell=obj.table.cell(i,j)
+                fill(cell.text_frame,str(v) if v is not None else '',b.get('pt'))
+                cell.vertical_anchor=MSO_ANCHOR.MIDDLE
+                if j in numeric:
+                    for para in cell.text_frame.paragraphs: para.alignment=PP_ALIGN.RIGHT
     elif 'chart' in b:
         from pptx.enum.chart import XL_CHART_TYPE
         c=b['chart']
@@ -255,22 +270,29 @@ def sources(page,issues):
                     if clip.is_empty or not pg.rect.contains(clip):
                         raise ValueError('Source rectangle outside page')
                     location='rectangle_in_bounds'
-                if src.get('quote'): raw=pg.get_text()
+                if src.get('quote'): raw=pg.get_text(clip=clip if 'rect' in src else None)
         elif src.get('quote') and f.suffix.lower() in ['.csv','.txt','.md','.json','.tsv']:
             raw=f.read_text(encoding='utf-8-sig')
         if raw is not None:
             quote=norm(src['quote'])
-            status='matched' if quote and quote in norm(raw) else 'check_quote'
+            check=(r'(?<!\d[.,])(?<![\d+\-−])' if quote and quote[0].isdigit() else '')+re.escape(quote)
+            if quote and quote[-1].isdigit(): check+=r'(?!\d|[.,]\d)'
+            status='matched' if quote and re.search(check,norm(raw)) else 'check_quote'
             if status!='matched': issues.append('Verify extract at '+src['loc'])
-        rows.append(dict(src,sha256=digest(f),quote_check=status,location_check=location))
+        fingerprint=digest(f)
+        if src.get('sha256') and src['sha256']!=fingerprint:
+            raise ValueError('Source revision differs: '+src['loc'])
+        rows.append(dict(src,sha256=fingerprint,quote_check=status,location_check=location))
     return rows
 
 def annotate(sl,page,rows):
     txt=page['notes'].strip()
     if not txt or not page.get('claim'):
         raise ValueError('Missing claim or talk track')
-    refs='\n'.join(Path(s['file']).name+' · '+s['loc'] for s in rows)
-    sl.notes_slide.notes_text_frame.text=txt+'\n\n'+refs
+    refs=list(dict.fromkeys(Path(s['file']).name+' · '+s['loc'] for s in rows))
+    body='\n'.join(line for line in txt.splitlines() if line.strip() not in refs).strip()
+    if not body: raise ValueError('Talk track contains only references')
+    sl.notes_slide.notes_text_frame.text=body+'\n\n'+'\n'.join(refs)
 
 def text_capacity(s):
     if not s.has_text_frame or not s.text_frame.text.strip():
@@ -385,6 +407,9 @@ def build(planfile,output,skip=False):
     if (folder/'talk.pptx').exists():
         raise ValueError('Use new output folder for each revision')
     template=plan['template']
+    template_start=digest(template)
+    if plan.get('target_sha256',template_start)!=template_start:
+        raise ValueError('Wrong template revision')
     p=Presentation(template)
     reset(p)
     index=[]
@@ -412,6 +437,7 @@ def build(planfile,output,skip=False):
             compare_native(spec,describe_chart(ch))
         if not notes(sl):
             raise ValueError('Notes missing after save')
+    number_summary=attach_numbers(index)
     write(folder/'pages.json',index)
     flags=[]
     if plan.get('count') is not None and len(index)!=plan['count']:
@@ -428,10 +454,11 @@ def build(planfile,output,skip=False):
         proof=dict(state='skipped') if skip else render(src,folder,p)
     except Exception as exc:
         proof=dict(state='failed',reason=str(exc))
+    if digest(template)!=template_start: raise ValueError('Template changed while building')
     meta=dict(case_id=plan['case_id'],status='partial',audience=plan['audience'],flags=flags,
               template=template,template_sha256=digest(template),artifact='talk.pptx',
               sha256=digest(src),page_map='pages.json',preview=proof,changes=plan['changes'],
-              template_parts=template_parts,
+              template_parts=template_parts,number_review=number_summary,
               evidence_sha256={k:digest(folder/k) for k in ('plan.json','pages.json')},
               uncertainty=['Review all pages, scientific claims and output_contract before finalizing'],
               python=sys.version.split()[0],pptx=pptx.__version__,elapsed_s=round(time.monotonic()-start,2))

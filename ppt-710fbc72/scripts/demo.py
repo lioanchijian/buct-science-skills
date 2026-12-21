@@ -51,6 +51,32 @@ def check(d):
     assert 'repeatability' in notes(p.slides[0])
     assert p.slides[1].placeholders[2].chart.series[0].values[1]==7
     assert info[1]['master']==info[0]['master']
+    values={r['literal']:r for r in info[0]['number_review']}
+    assert values['4']['state']=='quote_token' and values['7']['state']=='unlinked'
+    from claim_check import inspect_page
+    probe=dict(claim="52.25% or 55.25%, not 5225%",notes="",shapes=[],
+               sources=[dict(file="erratum",loc="p1",quote="52.25% replaces 55.25%.",quote_check="matched")])
+    assert [r["state"] for r in inspect_page(probe)]==['check_context','check_context','unlinked']
+    from stage import stage
+    case=d/'case.json'
+    write(case,dict(case_id='demo',output_contract=dict(required=['speaker_notes','slide_count'])))
+    handoff=d/'handoff'
+    result=stage(case,out,handoff)
+    assert result['slide_count']==2 and len(result['speaker_notes'])==2
+    delivered=read(handoff/'plan.json')
+    img=delivered['pages'][1]['blocks'][0]['image']
+    assert Path(img).name==img and digest(handoff/img)==digest(d/'sample.png')
+    assert read(handoff/'audit.json')['evidence_sha256']['plan.json']==digest(handoff/'plan.json')
+    orig=(d/'excerpt.txt').read_bytes()
+    (d/'excerpt.txt').write_bytes(b'Changed source')
+    try:
+        stage(case,out,d/'stale')
+    except ValueError as exc:
+        assert 'changed source' in str(exc)
+    else:
+        raise AssertionError('Source changed after build')
+    (d/'excerpt.txt').write_bytes(orig)
+    print('PASS quote location, number context, packaged image and stale-source refusal')
     import fitz
     pdf=fitz.open()
     pg=pdf.new_page()

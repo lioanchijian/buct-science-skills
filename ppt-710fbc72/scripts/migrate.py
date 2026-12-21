@@ -58,6 +58,8 @@ def native_chart(obj):
            for n in c._chartSpace.iter()):
         raise ValueError('Statistical, logarithmic, date or display-unit chart needs verified mapping')
     meta=describe_chart(c)
+    if (meta.get('data_labels') or {}).get('manual'):
+        raise ValueError('Per-point or custom series labels require verified manual mapping')
     meta['kind']=kind
     rows=meta['series']
     meta['formats']={r['name']:r['number_format'] for r in rows}

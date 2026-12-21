@@ -33,9 +33,13 @@ inspect 读取所有母版与原稿，paper 按页抽全文、图表标题候选
 python -B "$S/deck.py" build plan.json v1
 ```
 
+## 先核对数字和版本
+
+在构建目录的 pages.json 检查 number_review。按 where 定位主张、讲稿、表格或图表，按 source_numbers 回到本页来源。优先查 check_context 和 unlinked，区分更正前后数字、百分数和小数、图号与实测量。quote_token 仅表示在已匹配的摘句中有相同数字。继续核对单位、分组、分母和原图。具体规则见 [计划接口](references/plan.md)。
+
 ## 按实际契约整理初稿
 
-除 case.json，查阅材料清单与 slide-workorder.json，辨认真实目标模板和起始稿，核实工作模式、页数与证据保全规则。执行 `python -B "$S/stage.py" /input/case.json v1 /app/output` 会校验案例与版本摘要，生成 presentation.pptx、成功导出时的 presentation.pdf 和页图、映射与 result.json 初稿。使用空目录暂存。重跑时另建目录，保留上一版与审阅记录，只交本版已核对的文件。对照具体契约补齐新增字段、嵌套类型、路径、变更与偏差结论，不能以 null 或 partial 草稿冒充最终成品。仅当实物与证据均通过才按契约更新最终状态。
+除 case.json，查阅材料清单与 slide-workorder.json，辨认真实目标模板和起始稿，核实工作模式、页数与证据保全规则。执行 `python -B "$S/stage.py" /input/case.json v1 /app/output` 会校验案例与版本摘要，生成 presentation.pptx、成功导出时的 presentation.pdf 和页图、映射与 result.json 初稿。在构建时的工作目录内运行，目标为空目录。复查源文件、模板、起始稿和图片摘要后，保留计划中引用的 figure- 图片。重跑时另建目录，保留上一版与审阅记录，只交本版已核对的文件。对照具体契约补齐新增字段、嵌套类型、路径、变更与偏差结论，不能以 null 或 partial 草稿冒充最终成品。仅当实物与证据均通过才按契约更新最终状态。
 
 ## 导出、复核与交付
 
