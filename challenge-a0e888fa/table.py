@@ -1,5 +1,6 @@
-"""Map one CSV/TSV or JSON record list to ledger cells, preserving record references."""
-import csv, io, json, shutil, sys
+"""Map a delimited table, JSON list or frozen SQLite table to traceable cells."""
+import csv, io, json, shutil, sqlite3, sys, math
+from contextlib import closing
 from pathlib import Path
 from audit import run, config_json, digest, unique, nonfinite
 from storage import decode_text
@@ -12,7 +13,7 @@ def layout_fields(layout):
         raise ValueError("declare distinct key columns")
     if not isinstance(measures,list) or not measures:
         raise ValueError("measurements must be a nonempty list")
-    if layout.get("format","csv") not in ("csv","tsv","json"):
+    if layout.get("format","csv") not in ("csv","tsv","json","sqlite"):
         raise ValueError("unsupported source format")
     if "table" in layout and (not isinstance(layout["table"],str) or not layout["table"].strip()):
         raise ValueError("table label must be nonempty")
@@ -23,7 +24,15 @@ def layout_fields(layout):
                 a.strip() and isinstance(b,str) and b.strip() for a,b in aliases.items()):
             raise ValueError("invalid key alias "+col)
     for m in measures:
+        supported={"value","metric","metric_column","unit","unit_column","half_column","half_kind","half_ref"}
+        if not isinstance(m,dict) or set(m)-supported:
+            raise ValueError("unrecognized measurement mapping: "+str(m))
         names.add(m["value"])
+        if any(k.startswith("half_") for k in m):
+            if ({k for k in m if k.startswith("half_")}!={"half_column","half_kind","half_ref"}
+                    or not all(isinstance(m.get(k),str) and m[k].strip() for k in ("half_column","half_kind","half_ref"))):
+                raise ValueError("cite the half_column, half_kind and half_ref for separate uncertainty")
+            names.add(m["half_column"])
         for attr in ("metric","unit"):
             if (attr in m)==(attr+"_column" in m):
                 raise ValueError("specify one literal or column per "+attr)
@@ -34,11 +43,72 @@ def layout_fields(layout):
         raise ValueError("empty source column")
     if len({m['value'] for m in measures})!=len(measures):
         raise ValueError("measurement repeated")
+    extra=[m["half_column"] for m in measures if "half_column" in m]
+    protected=set(keys)|{layout.get('id')}|{m.get(k) for m in measures for k in ("value","metric_column","unit_column")}
+    if len(extra)!=len(set(extra)) or protected.intersection(extra):
+        raise ValueError("uncertainty column must be distinct from keys, measurements, units and other half columns")
     return names
+
+
+class SQLiteRow(dict):
+    """Only text and None flow into the measurement engine. Keep storage evidence separately."""
+
+
+def check_snapshot(path):
+    for suffix in ('-wal','-journal'):
+        related=Path(str(path)+suffix)
+        if related.exists() and related.stat().st_size:
+            raise ValueError("use a frozen SQLite backup including committed writes, not a database with a live journal")
+
+
+def database_records(path,layout,needed):
+    table=layout.get('table')
+    if not table: raise ValueError("set layout.table to an ordinary SQLite table")
+    check_snapshot(path)
+    def ident(value): return '"'+value.replace('"','""')+'"'
+    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("PRAGMA trusted_schema=OFF")
+        spec=db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone()
+        if not spec or not (spec[0] or '').lstrip().upper().startswith('CREATE TABLE'):
+            raise ValueError("select one existing ordinary table, not a view or virtual table")
+        schema=list(db.execute('PRAGMA table_info('+ident(table)+')'))
+        fields=[s[1] for s in schema]
+        primary=[s[1] for s in sorted(schema,key=lambda s:s[5]) if s[5]]
+        order=layout.get('order_by',primary or ([layout['id']] if 'id' in layout else []))
+        if not isinstance(order,list) or not order or not all(isinstance(k,str) and k in fields for k in order) or len(order)!=len(set(order)):
+            raise ValueError("provide order_by with existing unique, nonempty ordering columns")
+        if needed-set(fields):raise ValueError("unmapped SQLite fields: "+str(sorted(needed-set(fields))))
+        columns=[s for s in fields if s in needed or s in order]
+        ordered=', '.join(map(ident,order))
+        table_sql=ident(table)
+        if db.execute('SELECT 1 FROM '+table_sql+' GROUP BY '+ordered+' HAVING count(*)>1 LIMIT 1').fetchone():
+            raise ValueError("ambiguous SQLite order_by values")
+        query='SELECT '+', '.join(map(ident,columns))+' FROM '+table_sql+' ORDER BY '+ordered
+        key_types={}
+        for values in db.execute(query):
+            row=SQLiteRow()
+            types={}
+            for k,v in zip(columns,values):
+                if type(v) not in (type(None),int,float,str) or isinstance(v,float) and not math.isfinite(v):
+                    raise ValueError("unsupported BLOB or nonfinite number in "+k)
+                if isinstance(v,str) and '\x00' in v: raise ValueError('NUL in '+k)
+                if k in order and (v is None or not str(v).strip()): raise ValueError('empty SQLite order key '+k)
+                types[k]={type(None):'null',int:'integer',float:'real',str:'text'}[type(v)]
+                if v is not None and (k in order or k in layout['keys'] or k==layout.get('id')):
+                    if key_types.setdefault(k,types[k])!=types[k]:
+                        raise ValueError("mixed SQLite key storage classes. Resolve explicitly for "+k)
+                row[k]=None if v is None else str(v)
+            row.provenance=dict(storage=types,order_by={k:row[k] for k in order})
+            yield row
+    check_snapshot(path)
 
 
 def records(path, layout):
     required=layout_fields(layout)
+    if layout.get('format')=='sqlite':
+        yield from database_records(path,layout,required)
+        return
     text,_=decode_text(path, layout.get("encoding"))
     with io.StringIO(text, newline="") as f:
         if layout.get("format") == "json":
@@ -80,7 +150,9 @@ def extract(src, layout, out):
         out / "lineage.jsonl"
     ).open("w", encoding="utf8") as chain:
         w = csv.writer(dst)
-        w.writerow(["source", "key", "metric", "value", "unit"])
+        separate=any("half_column" in m for m in layout["measurements"])
+        columns=["half_column","half_value","half_kind","half_ref"] if separate else []
+        w.writerow(["source", "key", "metric", "value", "unit"]+columns)
         for n, r in enumerate(records(src, layout), 1):
             raw = [scalar(r[k]) for k in layout["keys"]]
             parts = [
@@ -102,7 +174,13 @@ def extract(src, layout, out):
                 metric = choose("metric")
                 unit = choose("unit")
                 loc = json.dumps([tag, n, col], ensure_ascii=False, separators=(",", ":"))
-                w.writerow([loc, key, metric, scalar(r[col]), unit])
+                detail={}
+                if "half_column" in spec:
+                    h=spec["half_column"]
+                    detail=dict(half_column=h,half_value=scalar(r[h]),half_kind=spec["half_kind"],
+                                half_ref=spec["half_ref"],half_null=r[h] is None)
+                if isinstance(r,SQLiteRow): detail['sqlite']=r.provenance
+                w.writerow([loc, key, metric, scalar(r[col]), unit]+[detail.get(k,"") for k in columns])
                 chain.write(
                     json.dumps(
                         dict(
@@ -111,7 +189,7 @@ def extract(src, layout, out):
                             key=key,
                             null=r[col] is None,
                             row_id=r[layout["id"]] if "id" in layout else None,
-                            column=col, record=n, key_changed=(raw!=parts),
+                            column=col, record=n, key_changed=(raw!=parts),**detail,
                         ),
                         ensure_ascii=False,
                     )
@@ -128,12 +206,20 @@ def process(src, config, out):
     layout = cfg["layout"]
     out.mkdir(parents=True, exist_ok=False)
     src_hash = digest(src)
-    count = extract(src, layout, out)
+    if layout.get("format")=="sqlite":
+        check_snapshot(src)
+        shutil.copyfile(src,out/"source.snapshot")
+        check_snapshot(src)
+        count=extract(out/"source.snapshot",layout,out)
+    else:
+        count = extract(src, layout, out)
     run(out / "cells.csv", config, out / "audit")
     quality = config_json(out / "audit" / "quality.json")
     if quality["n"] != count * len(layout["measurements"]):
         raise ValueError("lost cells")
-    shutil.copyfile(src, out / "source.snapshot")
+    if layout.get('format')!='sqlite':
+        shutil.copyfile(src, out / "source.snapshot")
+    else: check_snapshot(src)
     if src_hash!=digest(out/"source.snapshot") or digest(src)!=src_hash or (
             config_hash!=digest(config) or digest(out/"audit/rules.json")!=config_hash):
         raise ValueError("source or dictionary changed during run")

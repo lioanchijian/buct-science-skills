@@ -33,6 +33,10 @@ inspect 读取所有母版与原稿，paper 按页抽全文、图表标题候选
 python -B "$S/deck.py" build plan.json v1
 ```
 
+## 核对图表中未测值的画法
+
+用 [图表说明](references/plan.md#可编辑图表里的缺失值与曲线) 核对 null 和 0、断线与跨点连线、曲线平滑和图例位置。运行 `python -B scripts/check_lines.py` 检查本机保存与重开的结果，再用目标软件核对实际输出。
+
 ## 先核对数字和版本
 
 在构建目录的 pages.json 检查 number_review。按 where 定位主张、讲稿、表格或图表，按 source_numbers 回到本页来源。优先查 check_context 和 unlinked，区分更正前后数字、百分数和小数、图号与实测量。quote_token 仅表示在已匹配的摘句中有相同数字。继续核对单位、分组、分母和原图。具体规则见 [计划接口](references/plan.md)。

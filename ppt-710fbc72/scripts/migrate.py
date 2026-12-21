@@ -54,9 +54,9 @@ def native_chart(obj):
     cats=c.plots[0].categories
     if cats.depth!=1 or len({s.name for s in c.series})!=len(c.series):
         raise ValueError('Complex categories or duplicate series')
-    if any(n.tag in {qn('c:trendline'),qn('c:errBars'),qn('c:dispUnits'),qn('c:logBase'),qn('c:dateAx')}
+    if any(n.tag in {qn('c:trendline'),qn('c:errBars'),qn('c:dispUnits'),qn('c:logBase'),qn('c:dateAx'),qn('c:dPt')}
            for n in c._chartSpace.iter()):
-        raise ValueError('Statistical, logarithmic, date or display-unit chart needs verified mapping')
+        raise ValueError('Point overrides, statistical, logarithmic, date or display-unit charts need verified mapping')
     meta=describe_chart(c)
     if (meta.get('data_labels') or {}).get('manual'):
         raise ValueError('Per-point or custom series labels require verified manual mapping')

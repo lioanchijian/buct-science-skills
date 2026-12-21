@@ -1,10 +1,92 @@
 """Preserve units and numeric display separately from stored data."""
 from pptx.oxml.ns import qn
 from pptx.chart.data import CategoryChartData
-from pptx.enum.chart import XL_LEGEND_POSITION, XL_LABEL_POSITION
+from pptx.enum.chart import XL_LEGEND_POSITION, XL_LABEL_POSITION, XL_MARKER_STYLE, XL_CHART_TYPE
+from pptx.oxml.xmlchemy import OxmlElement
 from math import isfinite
 
 LABEL_FLAGS = ("show_category_name","show_series_name","show_value","show_legend_key","show_percentage")
+
+
+def chart_node(c):
+    return c._chartSpace.find(qn("c:chart"))
+
+
+def blank_mode(c):
+    node = chart_node(c).find(qn("c:dispBlanksAs"))
+    return "gap" if node is None else node.get("val","gap")
+
+
+def read_flag(node,default):
+    if node is None: return default
+    val=node.get("val","1")
+    if val not in ("0","1","true","false","on","off"):
+        raise ValueError("Invalid chart flag")
+    return val in ("1","true","on")
+
+
+def line_specs(c):
+    """Order is the native series order. Do not create styles while reading them."""
+    # A missing series-level switch can inherit the enclosing line plot's
+    # explicit setting. The library's series getter alone would return True.
+    return [dict(smooth=read_flag(s._element.find(qn("c:smooth")),
+                                 read_flag(s._element.getparent().find(qn("c:smooth")),bool(s.smooth))),
+                 marker=s.marker.style.name if s.marker.style is not None else None,
+                 size=s.marker.size) for s in c.series]
+
+
+def set_display(c,spec):
+    linear = c.chart_type in (XL_CHART_TYPE.LINE,XL_CHART_TYPE.LINE_MARKERS)
+    if "blanks" in spec:
+        mode=spec["blanks"]
+        if mode not in ("zero","gap","span") or (mode=="span" and not linear):
+            raise ValueError("Use gap or zero, or span on a line chart")
+        root=chart_node(c)
+        node=root.find(qn("c:dispBlanksAs"))
+        if node is None:
+            node=OxmlElement("c:dispBlanksAs")
+            # The element precedes showDLblsOverMax and extLst in CT_Chart.
+            where=next((i for i,n in enumerate(root)
+                        if n.tag in (qn("c:showDLblsOverMax"),qn("c:extLst"))),len(root))
+            root.insert(where,node)
+        node.set("val",mode)
+    if "plot_markers" in spec:
+        val=spec["plot_markers"]
+        if not linear or (val is not None and type(val) is not bool):
+            raise ValueError("plot_markers requires a Boolean or an inherited line setting")
+        plot=c.plots[0]._element
+        node=plot.find(qn("c:marker"))
+        if val is None:
+            if node is not None: plot.remove(node)
+        else:
+            if node is None:
+                node=OxmlElement("c:marker")
+                where=next((i for i,n in enumerate(plot)
+                            if n.tag in (qn("c:smooth"),qn("c:axId"),qn("c:extLst"))),len(plot))
+                plot.insert(where,node)
+            node.set("val","1" if val else "0")
+    if "line_display" not in spec:
+        return
+    rows=spec["line_display"]
+    if not linear or not isinstance(rows,list) or len(rows)!=len(c.series):
+        raise ValueError("line_display must contain one setting per line")
+    for s,opts in zip(c.series,rows):
+        if not isinstance(opts,dict) or set(opts)-{"smooth","marker","size"}:
+            raise ValueError("Unexpected line display option")
+        if "smooth" in opts:
+            if type(opts["smooth"]) is not bool: raise ValueError("smooth must be Boolean")
+            s.smooth=opts["smooth"]
+        choice=opts.get("marker")
+        if choice is not None:
+            if not isinstance(choice,str) or choice not in XL_MARKER_STYLE.__members__ or choice=="PICTURE":
+                raise ValueError("Unsupported marker. Use a verified replacement.")
+            s.marker.style=XL_MARKER_STYLE[choice]
+        elif "marker" in opts and s.marker.style is not None:
+            s.marker.style=None
+        size=opts.get("size")
+        if size is not None:
+            if type(size) is not int or not 2<=size<=72: raise ValueError("Marker size must be 2–72 pt")
+            s.marker.size=size
 
 
 def label_spec(plot):
@@ -50,10 +132,15 @@ def series_format(s):
 def describe_chart(c):
     # Read the actual axes, cached values, category names and titles. Never
     # create a missing title just by reading the title accessor.
-    d=dict(kind=str(c.chart_type), title=c.chart_title.text_frame.text if c.has_title else None,
+    d=dict(kind=str(c.chart_type), blanks=blank_mode(c), title=c.chart_title.text_frame.text if c.has_title else None,
            legend=c.has_legend,
            series=[dict(name=s.name,values=list(s.values),number_format=series_format(s)) for s in c.series])
+    if c.chart_type in (XL_CHART_TYPE.LINE,XL_CHART_TYPE.LINE_MARKERS):
+        d["plot_markers"]=read_flag(c.plots[0]._element.find(qn("c:marker")),None)
+        d["line_display"]=line_specs(c)
     if c.has_legend:
+        pos=c.legend._element.find(qn("c:legendPos"))
+        d["legend_position_mode"]="absent" if pos is None else ("implicit" if pos.get("val") is None else "explicit")
         d["legend_position"]=int(c.legend.position)
         d["legend_inside"]=c.legend.include_in_layout
     if len(c.plots)==1 and hasattr(c.plots[0],"categories"):
@@ -73,6 +160,8 @@ def describe_chart(c):
     d.update(x_title=cat.axis_title.text_frame.text if cat.has_title else None,
              unit=val.axis_title.text_frame.text if val.has_title else None,
              tick_format=val.tick_labels.number_format,
+             tick_format_linked=(None if val._element.find(qn("c:numFmt")) is None
+                                 else val.tick_labels.number_format_is_linked),
              scale=dict(minimum_scale=val.minimum_scale,maximum_scale=val.maximum_scale,
                         major_unit=val.major_unit,minor_unit=val.minor_unit),
              reverse_x=cat.reverse_order, reverse_y=val.reverse_order)
@@ -100,6 +189,7 @@ def data_for(spec,previous=()):
 
 
 def apply_format(chart,spec):
+    set_display(chart,spec)
     if "data_labels" in spec:
         set_labels(chart.plots[0],spec["data_labels"])
     for attr in ("gap_width","overlap"):
@@ -110,7 +200,17 @@ def apply_format(chart,spec):
     chart.has_legend=spec.get("legend",True)
     if chart.has_legend:
         if spec.get("legend_position") is not None:
-            chart.legend.position=XL_LEGEND_POSITION(spec["legend_position"])
+            # python-pptx elides an explicit RIGHT as a default. Office can
+            # lay out an empty legendPos at the bottom instead.
+            position=XL_LEGEND_POSITION(spec["legend_position"])
+            mode=spec.get("legend_position_mode","explicit")
+            legend=chart.legend._element
+            node=legend.get_or_add_legendPos()
+            if mode=="explicit":
+                node.set("val",XL_LEGEND_POSITION.to_xml(position))
+            elif mode=="implicit": node.attrib.pop("val",None)
+            elif mode=="absent": legend.remove(node)
+            else: raise ValueError("Unknown legend position mode")
         if spec.get("legend_inside") is not None:
             chart.legend.include_in_layout=spec["legend_inside"]
     if spec.get("title"):
@@ -121,8 +221,16 @@ def apply_format(chart,spec):
         chart.category_axis.axis_title.text_frame.text=spec["x_title"]
     chart.value_axis.has_title=True
     chart.value_axis.axis_title.text_frame.text=spec["unit"]
-    if spec.get("tick_format"):
+    if "tick_format_linked" in spec and spec["tick_format_linked"] is None:
+        axis=chart.value_axis._element
+        fmt=axis.find(qn("c:numFmt"))
+        if fmt is not None: axis.remove(fmt)
+    elif spec.get("tick_format"):
         chart.value_axis.tick_labels.number_format=spec["tick_format"]
+        if "tick_format_linked" in spec:
+            linked=spec["tick_format_linked"]
+            if type(linked) is not bool: raise ValueError("Invalid source link for tick format")
+            chart.value_axis.tick_labels.number_format_is_linked=linked
     for k in ("minimum_scale","maximum_scale","major_unit","minor_unit"):
         v=spec.get("scale",{}).get(k)
         if v is not None:
@@ -133,6 +241,17 @@ def apply_format(chart,spec):
 
 def compare_native(spec,actual):
     """Identify any semantic change in the chart after saving and reopening."""
+    if "kind" in spec:
+        desired=str(getattr(XL_CHART_TYPE,spec["kind"],spec["kind"]))
+        if actual.get("kind")!=desired: raise ValueError("Chart type changed")
+    if "blanks" in spec and spec["blanks"]!=actual.get("blanks"):
+        raise ValueError("Chart missing-value display changed")
+    if "line_display" in spec:
+        saved=actual.get("line_display",[])
+        if len(saved)!=len(spec["line_display"]): raise ValueError("Line count changed")
+        for i,(expected,row) in enumerate(zip(spec["line_display"],saved),1):
+            if any(row.get(k)!=v for k,v in expected.items()):
+                raise ValueError("Line display changed for series "+str(i))
     if "data_labels" in spec:
         target=spec["data_labels"]
         actual_labels=actual.get("data_labels")
@@ -142,8 +261,11 @@ def compare_native(spec,actual):
             if k=="position" and isinstance(v,str): v=int(getattr(XL_LABEL_POSITION,v))
             if actual_labels.get(k)!=v:
                 raise ValueError("Chart data label mismatch: "+k)
-    for key in ("title","unit","x_title","tick_format","legend","legend_position","legend_inside",
-                "reverse_x","reverse_y","gap_width","overlap"):
+    if (spec.get("legend_position") is not None and
+        spec.get("legend_position_mode","explicit")!=actual.get("legend_position_mode")):
+        raise ValueError("Chart legend position declaration changed")
+    for key in ("title","unit","x_title","tick_format","tick_format_linked","legend","legend_position","legend_inside",
+                "reverse_x","reverse_y","gap_width","overlap","plot_markers"):
         if key in spec and spec[key]!=actual.get(key):
             raise ValueError("Chart readback changed "+key)
     if list(map(str,spec["categories"]))!=list(map(str,actual.get("categories",[]))):

@@ -77,6 +77,8 @@ def report_text(q,manifest,ledger):
            f"隔离 {a['hold']} 格，同键冲突 {a['conflict']} 格。"
            f"{manifest['records_with_kept']} 行至少保留一格，{manifest['records_complete']} 行的测量格全部保留。","",
            "## 各指标与有效分母","",
+           f"保留值中有 {q['uncertainty_kept']} 格带可用半宽（包括零）。"
+           f"另有 {q['uncertainty_missing']} 格标记为半宽缺报。分列误差是该测量的附属字段，不另计样本。","",
            "| 指标 | 总格数 | 原始空白 | 按字典缺失 | 缺失率 | 保留 | 合并重复 | 隔离 | 冲突 | 修复后保留 | 换算后保留 | 有阈值的删失 |",
            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for key,m in q["by_metric"].items():
@@ -163,8 +165,19 @@ def check_batch(folder):
             require(pos<len(log) and pos<len(lineage),"missing ledger or lineage entry")
             r,link=log[pos],lineage[pos]
             loc=json_line([m["table"],count,col])
-            require(link==dict(source=loc,raw_key=raw,key=key,null=rec[col] is None,row_id=identity,
-                               column=col,record=count,key_changed=raw!=keyparts),loc+" provenance")
+            expected_link=dict(source=loc,raw_key=raw,key=key,null=rec[col] is None,row_id=identity,
+                               column=col,record=count,key_changed=raw!=keyparts)
+            if layout.get('format')=='sqlite':
+                expected_link['sqlite']=rec.provenance
+            if "half_column" in spec:
+                half=spec["half_column"]
+                expected_link.update(half_column=half,half_value=scalar(rec[half]),half_null=rec[half] is None,
+                                     half_kind=spec["half_kind"],half_ref=spec["half_ref"])
+                require(all(r[k]==expected_link[k] for k in ('half_column','half_value','half_kind','half_ref')),
+                        loc+" separate uncertainty")
+            else:
+                require(not any(r.get(k) for k in ('half_column','half_value','half_kind','half_ref')),loc+" unexpected uncertainty")
+            require(link==expected_link,loc+" provenance")
             metric=spec["metric"] if "metric" in spec else scalar(rec[spec["metric_column"]])
             unit=spec["unit"] if "unit" in spec else scalar(rec[spec["unit_column"]])
             require((r["source"],r["key"],r["metric"],r["unit"],r["value"])==

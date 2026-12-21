@@ -83,27 +83,48 @@ def classify(r,rules):
     else:
         split=uncertainty_parts(text,m)
         if split=="invalid": flags.append('parse_error')
+        elif split and split[0] in m.get('codes',{}): flags.append(m['codes'][split[0]])
+        elif split and split[1] in m.get('codes',{}): flags.append('missing_half')
         else:
             try:
                 val=frac(split[0] if split else text,m)
                 if split:
                     half_val=frac(split[1],m)
-                    if half_val<0: raise ValueError('half')
             except ValueError: flags.append('parse_error')
             else:
-                reason_code=m.get('codes',{}).get(split[0]) if split else None
-                if not reason_code and m.get('numeric_codes'):
+                codes_by_value={}
+                if m.get('numeric_codes'):
                     for k,reason in m.get('codes',{}).items():
                         try: code=frac(code_spelling(k,m),m)
                         except ValueError: continue
-                        if val==code:
-                            reason_code=reason
-                            break
-                if split and m['plusminus']=='hold':
-                    flags.append(reason_code or 'uncertainty')
+                        codes_by_value[code]=reason
+                reason_code=codes_by_value.get(val)
+                if split and reason_code: flags.append(reason_code)
+                elif split and half_val in codes_by_value: flags.append('missing_half')
+                elif split and half_val<0: flags.append('parse_error')
+                elif split and m['plusminus']=='hold':
+                    flags.append('uncertainty')
                 else:
                     canonical=val
                     if reason_code: flags.append(reason_code)
+    if r.get('half_column') and not flags:
+        require(m.get('plusminus') in ('center','hold') and r['half_kind'].strip() and r['half_ref'].strip(),
+                r['source']+' uncertainty policy')
+        half_text=r['half_value'].strip()
+        if half_val is not None: flags.append('ambiguous_half')
+        elif not half_text or half_text in m.get('codes',{}): flags.append('missing_half')
+        else:
+            try: half_val=frac(half_text,m)
+            except ValueError: flags.append('invalid_half')
+            else:
+                sentinels=set()
+                if m.get('numeric_codes'):
+                    for code in m.get('codes',{}):
+                        try: sentinels.add(frac(code_spelling(code,m),m))
+                        except ValueError: continue
+                if half_val in sentinels: flags.append('missing_half')
+                elif half_val<0: flags.append('invalid_half')
+                elif m['plusminus']=='hold': flags.append('uncertainty')
     got=None if not r["limit_op"] and not r["limit_value"] else (r["limit_op"],F(r["limit_value"]))
     require(got==threshold,r["source"]+" threshold")
     require((not r['normalized'] and canonical is None) or (r['normalized'] and F(r['normalized'])==canonical),
@@ -196,7 +217,7 @@ def verify(p):
     verify_qc(log,cfg,events)
     require(q['relation_checks']==Counter(e['status'] for e in events),'relation counts')
     require(len(raw) == len(log) == len({r["source"] for r in log}), "input coverage")
-    require(q['empty']==(not raw) and q['engine']=='2.5','version or empty status')
+    require(q['empty']==(not raw) and q['engine']=='2.6','version or empty status')
     require(q['source_encoding']==decode_text(p/'cells.csv')[1],'source encoding')
     groups = defaultdict(list)
     metrics = defaultdict(list)
@@ -221,9 +242,9 @@ def verify(p):
             continue
         m = rules[r["metric"]]
         [(a, b)] = [pair for u, pair in m["units"].items() if norm(u) == norm(r["parsed_unit"])]
-        raw = r["parsed_value"].strip().replace("−", "-")
-        split_u = uncertainty_parts(raw, m)
-        text = (split_u[0] if split_u not in (None, "invalid") else raw)
+        spelling = r["parsed_value"].strip().replace("−", "-")
+        split_u = uncertainty_parts(spelling, m)
+        text = (split_u[0] if split_u not in (None, "invalid") else spelling)
         if m.get("decimal") == ",":
             text = text.replace(",", ".")
         value = F(r["candidate"])
@@ -247,7 +268,8 @@ def verify(p):
                 require(value in map(factor, m["allowed"]), loc)
     for k, group in groups.items():
         valid = [r for r in group if r["qc"] == "ok"]
-        values = {(F(r["candidate"]),F(r["uncertainty_half"]) if r["uncertainty_half"] else None) for r in valid}
+        values = {(F(r["candidate"]),F(r["uncertainty_half"]) if r["uncertainty_half"] else None,
+                   r.get("half_kind","")) for r in valid}
         rep = min(valid, key=lambda r: source_rank(r["source"])) if valid and len(values) <= 1 else None
         anchor = min(valid or group, key=lambda r: source_rank(r["source"]))["source"]
         for r in group:
@@ -260,8 +282,13 @@ def verify(p):
                 require(r["link"] == rep["source"], k)
             if expected == "keep":
                 require(r["clean"] == r["candidate"], k)
+    clean_keys=["source","key","metric","clean","target"]
+    if any("half_column" in r or r["uncertainty_half"] for r in log):
+        clean_keys.append("uncertainty_half")
+    if any("half_column" in r for r in log):
+        clean_keys+=["half_kind","half_ref"]
     expected = [
-        {k: r[k] for k in ["source", "key", "metric", "clean", "target"]}
+        {k: r[k] for k in clean_keys}
         for r in log
         if r["action"] == "keep"
     ]
@@ -284,6 +311,8 @@ def verify(p):
             "blanks",
         )
         kept = [r for r in rows if r["action"] == "keep"]
+        require(stats["uncertainty_kept"]==sum(bool(r["uncertainty_half"]) for r in kept)
+                and stats["uncertainty_missing"]==issues.get("missing_half",0),'uncertainty counts')
         require(stats["quantified_limits"]==sum(bool(r['limit_value']) for r in rows),'quantified limits')
         require(stats["duplicate_groups"]==len({(r["key"],r["metric"]) for r in rows if r["action"]=="duplicate"}),
                 'duplicate groups with a representative')

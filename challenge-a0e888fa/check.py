@@ -229,7 +229,7 @@ with tempfile.TemporaryDirectory() as t:
                        capture_output=True)
     assert p.returncode == 0, p.stderr
     q16 = json.loads((out16 / "quality.json").read_text(encoding="utf8"))
-    assert q16["source_encoding"] == "utf-16" and q16["engine"] == "2.5", q16.get("source_encoding")
+    assert q16["source_encoding"] == "utf-16" and q16["engine"] == "2.6", q16.get("source_encoding")
     call("verify.py", out16)
     assert [r["clean"] for r in load(out16 / "clean.csv")] == ["5", "10"]
     nul = folder / "nul.csv"

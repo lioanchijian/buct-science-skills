@@ -1,6 +1,6 @@
 # 科研汇总表逐格核账
 
-一份可由 Agent 调用、也可在本机直接运行的清洗工具。它将每个源测量格与规则、换算过程、最终去向关联。当前版本 2.5。原始输入保持只读，输出应指向新目录。使用 Python 3.9 以上的标准库，运行时无需联网。所有样例都是为测试编写的虚构数据。
+一份可由 Agent 调用、也可在本机直接运行的清洗工具。它将每个源测量格与规则、换算过程、最终去向关联。当前版本 2.6。原始输入保持只读，输出应指向新目录。使用 Python 3.9 以上的标准库，运行时无需联网。所有样例都是为测试编写的虚构数据。
 
 ## 先看一个比例换算
 
@@ -43,6 +43,34 @@ plusminus 声明后，原文形如 12.3 ± 0.5 或 12.3 +/- 0.5 的区间被单�
 - metrics 按指标和统计量独立配置。ref 指向规则来源。目标值等于源数乘 scale 再加 offset。units 的键是允许的源单位，值为 [scale, offset]。使用十进制字符串。单位去首尾空格、做 NFC、统一微符号并保留大小写。decimal 默认小数点，可显式设为逗号。默认不处理千位分隔符。
 - codes 先按去首尾空格的字符串匹配。仅在字典允许等值表示时启用 numeric_codes。未定义的空白、删失符号和解析失败分别记录。min、max 在目标尺度检查，open_min、open_max 可排除端点，integer 要求整数，allowed 限定值集。规则缺失或未知单位不产生可用值。
 - 若已事先展开，可用 `python audit.py cells.csv rules.json trial` 再用 `python verify.py trial`。列顺序见 cells.csv，source 必须唯一，key 用可逆复合键。未经允许不要把不同统计量或批次合并。
+
+## 当均值和标准差分列保存
+
+例如原表 Run A 的第 1 行是 20 °C，标准差 0.1 °C。换算为开尔文后，均值为 293.15 K，标准差仍为 0.1 K。偏移量只加在中心值上，半宽只乘倍率的绝对值。下面的字典可用于静态 SQLite 备份。若改用同列名的 CSV，删除 format 和 order_by 两项即可。
+
+```json
+{
+  "layout": {
+    "format": "sqlite", "table": "Run A", "order_by": ["id"],
+    "id": "id", "keys": ["key"],
+    "measurements": [
+      {"value": "temp", "metric": "T", "unit_column": "u",
+       "half_column": "spread", "half_kind": "SD", "half_ref": "模拟表 A 的表注，标准差与均值同单位"}
+    ]
+  },
+  "metrics": {
+    "T": {"target": "K", "units": {"C": ["1","273.15"], "K": ["1","0"]},
+          "ref": "模拟表 A 的单位和缺失码说明", "plusminus": "center",
+          "codes": {"999": "sentinel", "ND": "missing"}, "numeric_codes": true}
+  }
+}
+```
+
+半宽的列名、含义和依据必须同时提供，禁止把 SD 和 SE 混用。只有工单允许中心值入账时才用 center。若只核验并保留原串，改用 hold。两部分共用单位和特殊码表，定义不同时需先分开适配。示例中 20 ± 9.99E2 的半宽命中 999，记录为 missing_half，整格待查。20 ± 0 则保留真实零。报告中的 uncertainty_kept 统计带有半宽的保留格，uncertainty_missing 统计被标记为半宽缺失的格。
+
+SQLite 只读普通表。请提供已经完成写入的单文件备份。有非空 -wal 或 -journal 旁文件时请重新备份，保留原库和旁文件。排序默认使用主键，缺少主键时回退到 id 映射列。排序键组合须唯一且各列非空。键列混用存储类型、视图、虚拟表及所选列中的 BLOB 均会中止。lineage.jsonl 保存排序键、存储类型和空值标识，可区分 NULL 和空文本。分发前检查完整快照中其他表的授权范围。
+
+运行 `python -B columns_check.py` 可在临时目录复现 CSV 与倒序写入的 SQLite 对照、同格与分列特殊码对照，以及对篡改计数的检查。
 
 ## 核对与维护
 

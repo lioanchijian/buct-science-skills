@@ -1,4 +1,4 @@
-"""Cell-level audit engine 2.5. Python 3.9+, standard library."""
+"""Cell-level audit engine 2.6. Python 3.9+, standard library."""
 import csv, io, json, sys, re, hashlib, unicodedata, shutil
 from pathlib import Path
 from decimal import Decimal as D, localcontext, Inexact, InvalidOperation
@@ -132,6 +132,8 @@ def assess(r, rules):
              repair_ref="",repairs="[]", limit_op="",limit_value="",uncertainty_half="")
     if not m:
         return "unknown_metric", "", ""
+    if r.get("half_column") and not m.get("plusminus"):
+        raise ValueError("declare plusminus center or hold for a mapped uncertainty: "+r["metric"])
     r["rule_ref"] = m.get("ref", "metrics/" + r["metric"])
     s,unit,steps,blocked=repair(r["value"],r["unit"],m)
     r.update(parsed_value=s,parsed_unit=unit,repair_ref=m.get('repair',{}).get('ref','') if steps else '',
@@ -168,22 +170,42 @@ def assess(r, rules):
         split=uncertainty_parts(s,m)
         if split=="invalid":
             flags.append("parse_error")
+        elif split and split[0] in m.get("codes",{}):
+            flags.append(m["codes"][split[0]])
+        elif split and split[1] in m.get("codes",{}):
+            flags.append("missing_half")
         else:
             try:
                 v = parse_value(split[0] if split else s, m)
                 hval = parse_value(split[1], m) if split else None
-                if hval is not None and hval < 0:
-                    raise ValueError("negative half-width")
             except ValueError:
                 flags.append("parse_error")
             else:
-                code=(m.get("codes",{}).get(split[0]) if split else None) or sentinel(v,m)
-                if split and m["plusminus"]=="hold":
-                    flags.append(code or "uncertainty")
+                code=sentinel(v,m)
+                if split and code:
+                    flags.append(code)
+                elif split and sentinel(hval,m):
+                    flags.append("missing_half")
+                elif split and hval < 0:
+                    flags.append("parse_error")
+                elif split and m["plusminus"]=="hold":
+                    flags.append("uncertainty")
                 else:
                     half_src = hval
                     r["normalized"] = str(v)
                     if code: flags.append(code)
+    if r.get("half_column") and not flags:
+        spread=r["half_value"].strip()
+        if half_src is not None: flags.append("ambiguous_half")
+        elif not spread or spread in m.get("codes",{}): flags.append("missing_half")
+        else:
+            try:
+                half_src=parse_value(spread,m)
+                if sentinel(half_src,m): flags.append("missing_half")
+                elif half_src<0: flags.append("invalid_half")
+                elif m["plusminus"]=="hold": flags.append("uncertainty")
+            except ValueError:
+                flags.append("invalid_half")
     if flags:
         return "|".join(flags), "", m["target"]
     scale, offset = map(number, units[u])
@@ -232,6 +254,8 @@ def run(src, config, out):
     text, source_encoding = decode_text(src)
     with io.StringIO(text, newline="") as f:
         reader = csv.DictReader(f, strict=True)
+        optional=["half_column","half_value","half_kind","half_ref"]
+        if reader.fieldnames==fields+optional: fields+=optional
         if reader.fieldnames != fields:
             raise ValueError("expected " + ",".join(fields))
         for r in reader:
@@ -241,6 +265,8 @@ def run(src, config, out):
             if not loc.strip() or loc in seen:
                 raise ValueError("need unique cell locator: " + loc)
             seen.add(loc)
+            if any(r.get(k) for k in optional) and not all(r.get(k,"").strip() for k in ("half_column","half_kind","half_ref")):
+                raise ValueError("incomplete uncertainty metadata: "+loc)
             qc, x, u = assess(r, rules)
             r.update(qc=qc, candidate=x, target=u, action="hold", link="", clean="")
             rows.append(r)
@@ -251,7 +277,8 @@ def run(src, config, out):
     events=relations(rows,cfg.get('relations',[]))
     for g in groups.values():
         valid = [r for r in g if r["qc"] == "ok"]
-        identities={(D(r["candidate"]), D(r["uncertainty_half"]) if r["uncertainty_half"] else None) for r in valid}
+        identities={(D(r["candidate"]), D(r["uncertainty_half"]) if r["uncertainty_half"] else None,
+                     r.get("half_kind","")) for r in valid}
         if len(g) > 1:
             anchor = min(valid or g, key=lambda r: source_rank(r["source"]))["source"]
             for r in g:
@@ -274,6 +301,10 @@ def run(src, config, out):
     if (source_hash,rule_hash)!=(digest(out/"cells.csv"),digest(out/"rules.json")):
         raise ValueError("source or dictionary changed during execution")
     (out/'relations.json').write_text(json.dumps(events,ensure_ascii=False,indent=2),encoding='utf8')
+    clean_cols="source key metric clean target".split()
+    if "half_column" in fields or any(r['uncertainty_half'] for r in rows):
+        clean_cols+=["uncertainty_half"]
+    if "half_column" in fields: clean_cols+=["half_kind","half_ref"]
     for name, data, cols in [
         (
             "ledger",
@@ -284,7 +315,7 @@ def run(src, config, out):
         (
             "clean",
             [r for r in rows if r["action"] == "keep"],
-            "source key metric clean target".split(),
+            clean_cols,
         ),
     ]:
         with (out / (name + ".csv")).open("w", encoding="utf8", newline="") as f:
@@ -298,7 +329,7 @@ def run(src, config, out):
 
     log, clean = read("ledger.csv"), read("clean.csv")
     expected = [
-        {k: r[k] for k in ("source", "key", "metric", "clean", "target")}
+        {k: r[k] for k in clean_cols}
         for r in log
         if r["action"] == "keep"
     ]
@@ -322,6 +353,8 @@ def run(src, config, out):
             raw_blank_rate=blanks / len(g) if g else None,
             missing=missing_n,missing_rate=missing_n/len(g) if g else None,
             usable=sum(r['action']=='keep' for r in g),
+            uncertainty_kept=sum(r['action']=='keep' and r['uncertainty_half']!='' for r in g),
+            uncertainty_missing=sum('missing_half' in r['qc'].split('|') for r in g),
             quantified_limits=sum(bool(r["limit_op"]) for r in g),
             duplicate_groups=len({(r["key"],r["metric"]) for r in g if r["action"]=="duplicate"}),
             explicitly_repaired=sum(r['repairs']!='[]' and r['action']=='keep' for r in g),
@@ -344,7 +377,7 @@ def run(src, config, out):
         by_metric={k: summary(v) for k, v in by.items()},
         duplicate_key_groups=sum(len(g) > 1 for g in groups.values()),
         relation_checks=dict(Counter(e['status'] for e in events)),
-        engine='2.5',
+        engine='2.6',
         source_encoding=source_encoding,
         empty=not log,
         python=sys.version.split()[0],

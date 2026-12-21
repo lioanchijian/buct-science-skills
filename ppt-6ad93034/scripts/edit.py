@@ -104,9 +104,20 @@ def patch_slide(sl,op):
         c=op['after']
         if not isinstance(c,dict) or not {'categories','series'}<=set(c) or set(c)-{'categories','series','formats'}:
             raise ValueError('Data replacement only. Use categories, series and optional formats.')
+        if 'line_display' in before:
+            old=[s['name'] for s in before['series']]
+            new=list(c['series'])
+            if (len(new)!=len(old) or len(set(old))!=len(old) or
+                    any(k in old and old[i]!=k for i,k in enumerate(new))):
+                raise ValueError('Line styles follow the series order. Map moved series before editing.')
+        if (target.chart._chartSpace.find('.//'+qn('c:dPt')) is not None and
+                list(map(str,c['categories']))!=list(map(str,before['categories']))):
+            raise ValueError('Review point overrides before changing categories')
         data=data_for(c,before['series'])
         target.chart.replace_data(data)
-        compare_native(dict(c,data_labels=before.get('data_labels')),view(target))
+        preserved={k:before[k] for k in ('data_labels','kind','blanks','line_display','plot_markers',
+                   'legend','legend_position','legend_position_mode','legend_inside','tick_format','tick_format_linked') if k in before}
+        compare_native(dict(c,**preserved),view(target))
     elif kind=='picture':
         if not isinstance(before,dict) or before.get('sha256')!=op['before'] or 'crop' not in before:
             raise ValueError('Image hash mismatch')
