@@ -14,19 +14,22 @@ def holm(rows,method='holm'):
     m=len(rows)
     good=sorted([r for r in rows if r.get("p") is not None and math.isfinite(r['p'])],key=lambda r:r['p'])
     if method=='bonferroni':
-        for r in good: r['holm']=min(1.,r['p']*m)
+        for r in good: r['adjusted_p']=min(1.,r['p']*m)
     elif method=='holm':
         adj=0.
         for i,r in enumerate(good):
             adj=max(adj,min(1.,r['p']*(m-i)))
-            r['holm']=adj
+            r['adjusted_p']=adj
     else:
         adj=1.
         for i in range(len(good)-1,-1,-1):
             r=good[i]
             adj=min(adj,r['p']*m/(i+1))
-            r['holm']=min(1.,adj)
-    for r in good: r.update(family_size=m,correction=method)
+            r['adjusted_p']=min(1.,adj)
+    for r in good:
+        r.update(family_size=m,correction=method)
+        if method=='holm': r['holm']=r['adjusted_p']
+        else: r.pop('holm',None)
     return good
 
 def ci(est,se,df,alpha):
@@ -164,10 +167,12 @@ def contrast(x,y,mode,a,b,rng):
     if loo:result['leave_one_out']=loo
     return result
 
-def groups(xs,names,mode,a,b,rng):
+def groups(xs,names,mode,a,b,rng,correction='holm'):
     k=len(xs)
     n=np.array(list(map(len,xs)))
     need(k>=2 and min(n)>=2,"need >=2 groups with >=2 units each")
+    origin=float(xs[0][0])
+    xs=[np.asarray(x,dtype=float)-origin for x in xs]
     var=np.array([x.var(ddof=1) for x in xs])
     need(min(var)>0,"constant group: review, do not infer automatically")
     l,lp=s.levene(*xs,center='median')
@@ -202,7 +207,7 @@ def groups(xs,names,mode,a,b,rng):
     for i,j in itertools.combinations(range(k),2):
         pair=contrast(xs[i],xs[j],mode,a,b,rng)
         pairs.append(dict(order=[names[i],names[j]],**pair))
-    holm(pairs)
+    holm(pairs,correction)
     r['pairwise']=pairs
     return r
 
@@ -211,6 +216,7 @@ def paired(x,y,a,b,rng,mode='t'):
     n=len(d)
     need(n>=2 and np.ptp(d)>0,'need >=2 nonconstant paired differences')
     if mode=='auto':
+        need(n>=3,'paired_auto requires at least three complete pairs')
         risk=n<30 and (s.shapiro(d)[1]<a or abs(s.skew(d,bias=False))>2)
         mode='rank' if risk else 't'
     need(mode in ('t','rank'),'paired test must be t, rank or auto')

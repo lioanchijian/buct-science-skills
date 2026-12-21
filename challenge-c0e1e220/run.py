@@ -9,6 +9,7 @@ import scipy
 from inference import need,describe,groups,paired,association,holm
 from inspect_case import sha,db,quote,tables
 from interpretation import write_report
+from proportions import binary_job
 
 def safe(v):
     if isinstance(v,dict):return {str(k):safe(t) for k,t in v.items()}
@@ -206,12 +207,28 @@ FROM used JOIN means USING(idx) GROUP BY idx ORDER BY idx"""
         return dict(table='in-memory clean analysis rows: rec, zero-based order index, y',sql=query,
                     columns=['group_index','n','mean','sample_variance'],rows=data,passed=True)
 
-def plot(path,xs,labels,unit,assoc,xunit):
+def plot(path,xs,labels,unit,assoc,xunit,paired_design=False):
     import matplotlib
     matplotlib.use('Agg')
     from matplotlib import pyplot as plt
     fig,ax=plt.subplots(figsize=(7.2,4.6),constrained_layout=True)
-    if assoc:
+    if paired_design:
+        left,right=xs
+        need(len(left)==len(right),'unmatched pair plot')
+        if len(left)<=80:
+            ax.plot([0,1],np.vstack([left,right]),color='#526e82',lw=1,alpha=.42)
+            for i,v in enumerate(xs):
+                ax.scatter([i]*len(v),v,s=18,alpha=.72,color=['#005f73','#a94920'][i],zorder=3)
+            ax.set_xticks([0,1])
+            ax.set_xticklabels(labels)
+            ax.set_xlim(-.25,1.25)
+            ax.set_title(f'{len(left)} matched pairs',loc='left')
+        else:
+            ax.hist(left-right,bins='auto',color='#05668d')
+            ax.axvline(0,color='#a94920',ls='--')
+            ax.set_xlabel(str(labels[0])+' − '+str(labels[1])+' · '+unit)
+            ax.set_ylabel('Pairs')
+    elif assoc:
         ax.scatter(*xs,s=15,alpha=.58,color='#05668d')
         ax.set_xlabel(xunit)
     elif len(xs)==1:
@@ -225,13 +242,15 @@ def plot(path,xs,labels,unit,assoc,xunit):
             ax.scatter(i+rng.uniform(-.14,.14,len(x)),x,s=10,alpha=.42,color='#05668d')
         ax.set_xticks(range(1,len(labels)+1))
         ax.set_xticklabels([str(k)+' (n='+str(len(x))+')' for k,x in zip(labels,xs)],rotation=12)
-    if len(xs)>1:ax.set_ylabel(unit)
+    if len(xs)>1 and not (paired_design and len(xs[0])>80):ax.set_ylabel(unit)
     ax.grid(axis='y',alpha=.18)
     fig.savefig(path,dpi=170)
     plt.close(fig)
     return matplotlib.__version__
 
 def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
+    if j.get('test')=='fisher':
+        return binary_job(rows,j,cfg,a,out,index,locked,r)
     defs=cfg['fields']
     y=j['y']
     g=j.get('group')
@@ -279,7 +298,8 @@ def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
     need(all(len(v)>0 for v in arrays),'empty analysis group')
     r['sql_check']=crosscheck(parts,y,r['descriptive'])
     try:
-        r['matplotlib']=plot(out/('plot_%02d.png'%index),arrays,levels,unit,bool(x),r.get('x_unit'))
+        r['matplotlib']=plot(out/('plot_%02d.png'%index),arrays,levels,unit,bool(x),r.get('x_unit'),bool(pid))
+        if pid: r['paired_plot']='connections' if len(arrays[0])<=80 else 'difference_histogram'
     except Exception as e:r['plot_error']=str(e)
     if j['test']=='describe':return
     need(not locked,'source or key conflict; descriptive only')
@@ -290,7 +310,7 @@ def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
             modes={'paired':'t','paired_rank':'rank','paired_auto':'auto'}
             need(j['test'] in modes,'paired design requires paired, paired_rank or paired_auto')
             return paired(*v,a,b,rng,modes[j['test']])
-        return groups(v,levels,j['test'],a,b,rng)
+        return groups(v,levels,j['test'],a,b,rng,cfg.get('correction','holm'))
     r['result']=infer(arrays,b)
     if any(i['records'] for i in r['flags']):
         masks=[(v>=f['fences'][0])&(v<=f['fences'][1]) for v,f in zip(arrays,r['flags'])]
@@ -303,7 +323,7 @@ def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
 def run(plan,out):
     out.mkdir(parents=True,exist_ok=False)
     r=dict(status='partial',alerts=[],jobs=[],python=platform.python_version(),numpy=np.__version__,
-           scipy=scipy.__version__,sqlite=sqlite3.sqlite_version,implementation='1.3.0')
+           scipy=scipy.__version__,sqlite=sqlite3.sqlite_version,implementation='1.4.0')
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('default')
         try:
@@ -315,10 +335,11 @@ def run(plan,out):
             seed=cfg.get('seed',1729)
             corr=cfg.get('correction','holm')
             need(0<a<1 and type(b) is int and 200<=b<=50000,'alpha/draws invalid')
+            need(type(cfg.get('max_loss',.4)) in (int,float) and 0<=cfg.get('max_loss',.4)<=1,'max_loss must be between zero and one')
             need(corr in ('holm','bonferroni','bh'),'correction must be holm, bonferroni or bh')
             r.update(alpha=a,bootstrap=b,seed=seed,correction=corr)
             need(cfg['evidence'] and cfg['design'],'cite dictionary and design')
-            for f in ['run.py','inference.py','inspect_case.py','interpretation.py']:shutil.copyfile(Path(__file__).with_name(f),out/f)
+            for f in ['run.py','inference.py','inspect_case.py','interpretation.py','proportions.py']:shutil.copyfile(Path(__file__).with_name(f),out/f)
             replay=cfg.copy()
             for name in ['source','mirror']:
                 if name not in cfg:continue
@@ -353,7 +374,7 @@ def run(plan,out):
                     job['error']=str(e)
                     r['alerts'].append('job '+str(i)+' blocked: '+str(e))
                 save(out/'analysis.json',r)
-            family=[job.get('result',{}) for job in r['jobs'] if job['spec']['test']!='describe']
+            family=[job.get('result',{}) for job in r['jobs'] if job['spec'].get('test')!='describe']
             holm(family,corr)
             for z in family:
                 if z and (z.get('p') is None or not np.isfinite(z['p'])):

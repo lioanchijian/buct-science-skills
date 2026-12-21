@@ -20,12 +20,16 @@ def prob(p):
 def contrast(z,level):
     order=z.get('order',[])
     direction="，组序为 "+"、".join(map(str,order)) if order else ""
-    lines=[f"- {z['test']}{direction}。统计量 {fmt(z.get('stat'))}"]
+    if z['effect']=='proportion_difference':
+        odds=fmt(z['stat']) if z['stat'] is not None else '正无穷（分母为零）'
+        lines=[f"- Fisher 双侧精确检验{direction}。样本比值比为 {odds}"]
+    else:
+        lines=[f"- {z['test']}{direction}。统计量 {fmt(z.get('stat'))}"]
     if z.get('df') is not None: lines[0]+="，自由度 "+fmt(z['df'])
     lines[0]+=f"，双侧或总体检验 p {prob(z.get('p'))}。"
-    if "holm" in z:
+    if "adjusted_p" in z:
         label={'holm':'Holm','bonferroni':'Bonferroni','bh':'Benjamini-Hochberg'}.get(z.get('correction','holm'),z.get('correction','holm'))
-        lines.append(f"- 同族 {z['family_size']} 项，{label} 校正 p {prob(z['holm'])}。")
+        lines.append(f"- 同族 {z['family_size']} 项，{label} 校正 p {prob(z['adjusted_p'])}。")
     effect=z['effect']
     point=z['estimate']
     note=f"- {effect} 为 {fmt(point)}"
@@ -36,7 +40,11 @@ def contrast(z,level):
     if z.get('bootstrap'):
         b=z['bootstrap']
         note+=f"，重采样 {b['valid']}/{b['draws']} 次有效，百分位法 {level} 区间 {fmt(b['ci'])}"
-    lines.append(note+"。")
+    if effect!='proportion_difference': lines.append(note+"。")
+    if effect=='proportion_difference':
+        lines.append(f"- 前组减后组相差 {fmt(point*100)} 个百分点，Newcombe {level} 区间为 "
+                     f"{fmt([x*100 for x in z['ci']])} 个百分点。Fisher 检验以固定边际条件下的比值比为 1 作为零假设。")
+        lines.append("- 分组比例按独立样本估计，未作连续性校正。")
     if 'hedges_g' in z:
         lines.append(f"- Hedges g 为 {fmt(z['hedges_g'])}，重采样区间 {fmt(z['g_bootstrap']['ci'])}。")
     if z.get('OLS'):
@@ -77,19 +85,26 @@ def write_report(folder):
             lines+=[f"纳入 {j['n_used']} 行。组别范围外 {len(j['outside'])} 行，缺字段或无效 {len(j['missing'])} 行，未配对 {len(j['unpaired'])} 行。"]
         if 'x_unit' in j:
             lines+=["自变量为 "+j['x_unit']+"。斜率按响应单位除以自变量单位解释。"]
+        if j.get('paired_plot'):
+            graph='同一编号的两次测量以直线相连' if j['paired_plot']=='connections' else '直方图表示每对的前组减后组'
+            lines.append(f"完整配对 {len(j['used'][0])} 对，按编号对齐。{graph}。")
         for group,d in zip(j.get("order",[]),j.get("descriptive",[])):
             lines.append(f"- {group} 的 n={d['n']}，均值 {fmt(d.get('mean'))}，样本标准差 {fmt(d.get('sd'))}，"
                          f"中位数 {fmt(d.get('median'))}，四分位数 {fmt([d.get('q1'),d.get('q3')])}。")
+        for d in j.get("proportions",[]):
+            lines.append(f"- {d['group']} 的事件 {j['event']} 为 {d['events']}/{d['n']}，非事件 {d['non_events']}，"
+                         f"结局缺失或无效 {d['missing']}。比例 {fmt(d['rate'])}，Wilson {level} 区间 {fmt(d['ci'])}。")
         if j.get("error"): lines.append("此项推断已暂停。"+j['error'])
         if j.get("result"):
             z=j["result"]
             lines+=contrast(z,level)
             if z.get('pairwise'):
-                label={'holm':'Holm','bonferroni':'Bonferroni','bh':'Benjamini-Hochberg'}.get(r.get('correction','holm'),r.get('correction','holm'))
+                method=z['pairwise'][0]['correction']
+                label={'holm':'Holm','bonferroni':'Bonferroni','bh':'Benjamini-Hochberg'}[method]
                 lines+=["",f"组间比较在本次总体检验内单独使用 {label} 校正。"]
                 for row in z['pairwise']: lines+=contrast(row,level)
-            if z.get('holm') is not None:
-                passes=z["holm"]<r["alpha"]
+            if z.get('adjusted_p') is not None:
+                passes=z["adjusted_p"]<r["alpha"]
                 conclusion="在声明的假设下，数据与零假设不相容" if passes else "当前数据不足以拒绝零假设，仍可能存在有意义的差异"
                 lines+=["",f"以预设 α={fmt(r['alpha'])} 判断，{conclusion}。"]
         if 'sensitivity_without_flags' in j:
@@ -97,7 +112,8 @@ def write_report(folder):
             lines+=["",f"主结果保留离群标记。去掉标记后各数组长度为 {j['sensitivity_n']}，"
                     f"{z['effect']} 变为 {fmt(z['estimate'])}。该重算只用于检查敏感性。"]
         if 'sensitivity_error' in j: lines+=["敏感性重算受限。"+j["sensitivity_error"]]
-        if j.get('sql_check',{}).get('passed'): lines+=["已用 SQLite 复核纳入数、均值与适用的样本方差。"]
+        if j.get('sql_check',{}).get('passed'):
+            lines+=["已用 SQLite 复算事件与非事件人数。" if 'proportions' in j else "已用 SQLite 复核纳入数、均值与适用的样本方差。"]
         plot=f"plot_{j['index']:02d}.png"
         if (folder/plot).is_file(): lines+=["",f"![分析 {j['index']}]({plot})"]
     lines+=["","## 解读边界","",

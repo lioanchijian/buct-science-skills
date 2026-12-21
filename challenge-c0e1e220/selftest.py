@@ -6,6 +6,42 @@ from scipy import stats
 from run import run
 from inference import groups, paired, association, cliff, holm
 from inspect_case import sha
+from proportions import fisher
+
+
+def binary_cases():
+    z=fisher([[1,9],[4,6]],['A','B'],.05)
+    # Enumerate all tables with 5 events in two groups of size 10.
+    tail=sum(math.comb(10,i)*math.comb(10,5-i) for i in (0,1,4,5))
+    assert abs(z['p']-tail/math.comb(20,5))<1e-12 and abs(z['estimate']+.3)<1e-14
+    assert np.allclose(z['ci'],[-.5988321919985742,.08242332347106351],atol=1e-12,rtol=0)
+    zero=fisher([[3,0],[0,3]],['A','B'],.05)
+    assert zero['stat'] is None and zero['odds_ratio_state'].startswith('infinite') and abs(zero['p']-.1)<1e-12
+    with tempfile.TemporaryDirectory() as folder:
+        d=Path(folder)
+        plan=dict(case_id='binary',source=dict(path='items.csv'),key=['id'],duplicates='drop_exact',
+                  evidence='Synthetic inspection outcomes',design='One row per independent item',
+                  fields={'id':dict(type='text'),'lot':dict(type='category',levels=['A','B','C']),
+                          'pass':dict(type='category',levels=['yes','no'])},
+                  jobs=[dict(test='fisher',group='lot',order=['A','B'],y='pass',event='yes')])
+        data=[(str(i),'A' if i<10 else 'B','yes' if i in (0,10,11,12,13) else 'no') for i in range(20)]
+        with (d/'items.csv').open('w',encoding='utf8',newline='') as fh:
+            w=csv.writer(fh)
+            w.writerow(['id','lot','pass'])
+            w.writerows(data+[data[2],('20','A',''),('21','C','yes')])
+        for policy in ['drop_exact','keep']:
+            path=d/'plan.json'
+            path.write_text(json.dumps(dict(plan,duplicates=policy)),encoding='utf8')
+            r=run(path,d/policy)
+            j=r['jobs'][0]
+            if policy=='keep':
+                assert r['status']=='partial' and 'result' not in j and 'repeated' in j['error']
+            else:
+                assert r['status']=='computed' and j['n_used']==20 and j['missing']==[22] and j['outside']==[23]
+                assert j['sql_check']['table']==[[1,9],[4,6]] and j['result']['adjusted_p']==z['p']
+                assert (d/policy/'plot_01.png').is_file()
+                assert run(d/policy/'replay.json',d/'again')['jobs']==r['jobs']
+    print('PASS integer Fisher tail, Wilson/Newcombe, zero cells, repeated id, SQL, exclusions and replay')
 
 def test():
     root=Path(__file__).resolve().parent
@@ -94,10 +130,14 @@ def test():
     assert np.allclose([v['holm'] for v in h],[.06,.06,.003])
     h=[{'p':p} for p in (.04,.03,.001)]
     holm(h,'bonferroni')
-    assert np.allclose([v['holm'] for v in h],[.12,.09,.003])
+    assert np.allclose([v['adjusted_p'] for v in h],[.12,.09,.003]) and all('holm' not in v for v in h)
     h=[{'p':p} for p in (.04,.03,.001)]
     holm(h,'bh')
-    assert np.allclose([v['holm'] for v in h],[.04,.04,.003]) and h[0]['correction']=='bh'
+    assert np.allclose([v['adjusted_p'] for v in h],[.04,.04,.003]) and h[0]['correction']=='bh'
+    assert all('holm' not in v for v in h)
+    for corr in ('bh','bonferroni','holm'):
+        pair=groups([x,y,x+3],['x','y','z'],'rank',a,200,rng,corr)['pairwise']
+        assert all(row['correction']==corr and 'adjusted_p' in row for row in pair)
     try: holm(h,'sidak')
     except ValueError: pass
     else: raise AssertionError('unknown correction accepted')
@@ -126,4 +166,6 @@ def test():
     lo=association(x,y,a,b,rng,'pearson')
     assert lo['leave_one_out']['n_dropped']==6 and len(lo['leave_one_out']['estimate_range'])==2
     print('PASS Welch / pooled t and F, paired t and rank, Cliff, correlations, shift invariance, leave-one-out, Holm')
-if __name__=="__main__":test()
+if __name__=="__main__":
+    test()
+    binary_cases()

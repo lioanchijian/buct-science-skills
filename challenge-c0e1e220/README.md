@@ -1,4 +1,4 @@
-# 可复核科研统计 1.0.0
+# 可复核科研统计 1.4.0
 
 独立的统计分析 Skill。入口见 [SKILL.md](SKILL.md)。核心命令生成可重放的统计证据集，Agent 按当次任务补齐科学判断、正式契约和报告。仅面向已有数据的分析，实验设计、样本量规划与论文写作在范围外。
 
@@ -34,8 +34,8 @@ python demo-out/run.py demo-out/replay.json replay-out
 | mirror | 可选第二份表，同 source，另加 map，键是 source 列名，值是 mirror 列名。检查投影行的多重集，保留重复次数，忽略行序；按照字段缺失码和十进制数规范化，文本去首尾空格。先统一单位，核对范围限于映射列。 |
 | fields | 按真实列名列全需分析、标识、审计的列。type 选 text / category / date / number。category 的 map 做别名归并，levels 列出允许字符串；日期提供 format；number 给 unit，比例换算可给 scale，min/max 闭区间适用于换算后的数值。无量纲需明确写 1，单位未明写 ?，先核对。转换错误或超出字典硬范围置空并审计。 |
 | missing、key、duplicates | 缺失码是去首尾空格后精确匹配的字符串，字段级 missing 可覆盖全局。key 为唯一记录键数组，可用多列，配对用对象+条件。keep 保留同值观测，未知主键用 []；drop_exact 在明确授权时按完整源行去重；drop_by_key 要求有键且整条原记录相同。同键异值或键缺失保留并阻断推断。 |
-| jobs | 必填列表。每项 y 是数值响应列；独立组给 group 与 order（字符串顺序决定差值方向，未列出的组进 outside）；配对增加 pair 对象编号；关联给 x；单变量可只给 y。test 选择见下。 |
-| alpha、seed、bootstrap、max_loss、correction | 缺省 0.05、1729、2000 次、0.40、`holm`。`correction` 可选 `holm`、`bonferroni` 或 `bh`（Benjamini-Hochberg FDR），对全部非 `describe` 作业的 p 值在同一族内校正，结果字段 `holm` 存放校正后 p、`correction` 记录方法；`mode=auto` 与组间两两比较沿用同一设置。每项随机种子为 seed 加 1 起作业序号，绘图抖动种子 0。bootstrap 允许 200–50000，资源充足时优先提高主问题次数并复核稳定性。损失阈值是可改的质控提醒，按该项范围内缺失或未配对行占比计算，超过则暂停，须按组评估偏倚，不能当成普遍准则。 |
+| jobs | 必填列表。除 fisher 使用二分类结局外，y 为数值响应列；独立组给 group 与 order（字符串顺序决定差值方向，未列出的组进 outside）；配对增加 pair 对象编号；关联给 x；单变量可只给 y。test 选择见下。 |
+| alpha、seed、bootstrap、max_loss、correction | 缺省 0.05、1729、2000 次、0.40、`holm`。`correction` 可选 `holm`、`bonferroni` 或 `bh`（Benjamini-Hochberg FDR），对全部非 `describe` 作业的 p 值在同一族内校正，统一读取 `adjusted_p` 与 `correction`。只有 Holm 额外提供旧字段 `holm`；`mode=auto` 与组间两两比较沿用同一设置。每项随机种子为 seed 加 1 起作业序号，绘图抖动种子 0。bootstrap 允许 200–50000，资源充足时优先提高主问题次数并复核稳定性。损失阈值是可改的质控提醒，按该项范围内缺失或未配对行占比计算，超过则暂停，须按组评估偏倚，不能当成普遍准则。 |
 
 SQLite 对照示意片段，实际运行时替换路径、表名和字段。
 
@@ -43,14 +43,33 @@ SQLite 对照示意片段，实际运行时替换路径、表名和字段。
 {"mirror":{"path":"observations.sqlite","table":"lab","map":{"unit":"id","batch":"batch","reading":"value","day":"date"}}}
 ```
 
+## 两独立组的事件比例
+
+只对一行一个独立观测单位的记录使用。下面给出合成的样品判定计划。将两类结局映射为明确的字符串。空值、无效类别和范围外的组单列报告。先按工单处理重复，再用 key 核对独立性，不能靠在 key 中加入分组或结局掩盖重复。配对通过率、群组抽样、汇总人数或加权记录须另行处理。
+
+~~~json
+{
+  "case_id":"binary-demo", "source":{"path":"items.csv"},
+  "evidence":"inspection protocol, item codes", "design":"one independent unit per item",
+  "key":["id"], "duplicates":"drop_exact", "max_loss":0.15,
+  "fields":{"id":{"type":"text"},"lot":{"type":"category","levels":["A","B"]},
+            "pass":{"type":"category","levels":["yes","no"]}},
+  "jobs":[{"test":"fisher","y":"pass","event":"yes","group":"lot","order":["A","B"]}]
+}
+~~~
+
+- 每组给出事件数、非事件数、缺失数和源行。由 SQLite 再读 clean.csv 核算分母和有序行号。比例用 Wilson 区间，效应为 A 减 B 的比例差，报告同时给出百分点与基于两组 Wilson 界限的 Newcombe 区间。
+- [SciPy 双侧 Fisher 检验](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.fisher_exact.html)按固定边际计算双侧 p。样本比值比的分母为零时用 null 和明确的状态记录，不擅自给格子加 0.5。全表结局相同时只保留描述结果。区间与精确检验的构造不同，不能用其中一个替代另一个。
+- 可按 [statsmodels 的独立两比例区间接口](https://www.statsmodels.org/stable/generated/statsmodels.stats.proportion.confint_proportions_2indep.html)选择 compare=diff、method=newcomb 复核。运行时只需上列依赖。selftest.py 给出完整合成表，独立枚举 1/10 与 4/10 的双侧尾概率，并核对反例和重放结果。
+
 ## 方法和限制
 
-- 描述性 `describe`。各列按自身有效值，作业按该问题所需变量完整观测。SD 分母 n−1，分位数线性插值，偏度和超额峰度作小样本偏差校正。各组 1.5 IQR 外值只标记，保留在主分析；敏感性排除时配对或相关同步剔除，额外重采样最多 500 次。敏感性结果只作描述。直方图看形态，分组箱线加原始点显示重叠，散点看关联。配对时另画连线或差值图。均值 t 区间依赖独立性和近似正态均值，秩分析中的均值区间只作辅助。
+- 描述性 `describe`。各列按自身有效值，作业按该问题所需变量完整观测。SD 分母 n−1，分位数线性插值，偏度和超额峰度作小样本偏差校正。各组 1.5 IQR 外值只标记，保留在主分析；敏感性排除时配对或相关同步剔除，额外重采样最多 500 次。敏感性结果只作描述。直方图看形态，分组箱线加原始点显示重叠，散点看关联。配对按编号对齐。最多 80 对用配对连线，更多时改用前组减后组的差值直方图。均值 t 区间依赖独立性和近似正态均值，秩分析中的均值区间只作辅助。
 - 独立组 `welch` 适合异方差均值，`pooled` 需等方差依据。两组双侧 t，三组以上普通或 Welch F。两组比较和 Pearson/Spearman 相关附逐一剔除一个观测的 `leave_one_out` 范围和 p 范围（至多 400 对，Spearman 250 对），仅用于识别影响点，正式结论仍用全量数据；t 检验与 Pearson 先减去共同均值，相关用中心化后的变量计算。Welch 权重 n/s²，Q=Σ(1−w/Σw)²/(n−1)/(k²−1)，F 分母修正 1+2(k−2)Q，自由度 k−1 和 1/(3Q)。两组原量纲差和 t 区间另附基于合并 SD 与精确 Gamma 校正的 Hedges g，异方差下优先原单位效应。多组 η²=组间平方和/总平方和，仅描述样本变异，非 Welch F 的精确反演区间。
 - `rank` 两组 Mann–Whitney U，双侧，SciPy auto，Cliff δ=P(X>Y)−P(X<Y)。多组 Kruskal–Wallis H 校正并列秩，效应 (H−k+1)/(N−k)，小负估计按公式保留并解释为近零的抽样波动。分布形态不同时不能直接解释成中位数差。小样本有并列值时优先补充保持组大小的置换检验。多组事后为逐对同类两样本检验，并非 Dunn 或 Tukey。
 - 先查各组 Shapiro–Wilk（n=3–5000 且有变异）、中位数中心 Levene 和图。诊断无法证明正态或独立。仅探索且允许改变估计目标时用 `auto`，任组 n<30 且 Shapiro p<α 或绝对偏度>2 走秩，否则 Welch；属于经验规则，需说明数据驱动选择风险。极端偏态或小样本勿直接推广渐近结论。
 - `paired` 以配对差为观测，按 ID 取交集，拒绝条件内多记录。检验差值近似正态，dz=差均值/差 SD；计算前减去共同原点再回加，避免大的基线抵消差值精度。无多时点模型。`paired_rank` 用 Wilcoxon 符号秩（零差值剔除并计数），给 Hodges-Lehmann 位移及小样本重采样区间（n≤80，否则不给区间），另给非零差值的正负符号计数、精确二项 p 与 Clopper-Pearson 比例区间（零差值同样不计入符号检验分母，并单独报告个数）。`paired_auto` 在 n<30 且 Shapiro p<α 或绝对偏度>2 时走秩，否则 t，仅作探索路由。`pearson` 给 r、Fisher z 区间和简单线性回归，须检查线性及残差条件，完全相关无常规 z 区间；`spearman` 用秩相关和渐近双侧检验，少量观测请补置换。关联的区间按成对观测重抽。
-- 未注明解析区间的效应用组内独立或配对重采样的百分位区间，丢弃无定义的抽样，成功率低于 90% 返回 null。区间均为单项 1−α，不能作为同时区间。总体检验跨推断 jobs 做 Holm，失败作业保留族大小。每个多组作业内逐对另成一族。任务指定全局族时改为合并后调用 inference.holm；若需要同时区间另按族大小调整置信水平。无事先分层依据不拆族追求显著。
+- 未注明解析区间的效应用组内独立或配对重采样的百分位区间，丢弃无定义的抽样，成功率低于 90% 返回 null。区间均为单项 1−α，不能作为同时区间。总体检验跨推断 jobs 用计划指定的校正法，默认 Holm。失败作业保留族大小。每个多组作业的两两比较另成一族，沿用同一校正法。任务指定全局族时改为合并后调用 inference.holm；若需要同时区间另按族大小调整置信水平。无事先分层依据不拆族追求显著。
 - 代码依据见 inference.py 的 describe、groups、contrast、paired、association 和 scipy.stats 各同名函数；清洗与样本选择见 run.py。小样本、组内常量、单位缺失、检查异常按 job 单独返回，不用未知值代 0。超过阈值、镜像或键冲突时仍保留能计算的描述。生产使用由分析者把关混杂、删失、重复测量、不随机缺失、行业阈值和数据使用许可。
 
 ## 核查和维护
