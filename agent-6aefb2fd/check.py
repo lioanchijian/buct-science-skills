@@ -103,3 +103,51 @@ with tempfile.TemporaryDirectory() as td:
     except ValueError as exc: assert "hash" in str(exc).lower() or "statistic" in str(exc).lower(), str(exc)
     else: raise AssertionError("tampered summary escaped verification")
     print("PASS standalone verifier rechecks checkpoints, SQL statistics, plot lineage and evidence; tampering rejected")
+
+    # The dictionary is in reverse order, and has a third code absent from the study.
+    source=home/"patients.csv"
+    source.write_text(src.read_text(encoding='utf8').replace('cohort','site').replace(',A,',',01,')
+                      .replace(',B,',',02,'),encoding='utf8')
+    dictionary=home/'sites.csv'
+    original='code,label\n02,B\n01,A\n03,C\n'
+    dictionary.write_text(original,encoding='utf8')
+    rule=dict(path='sites.csv',on={'site':'code'},take={'label':'cohort'},cardinality='many_to_one')
+    settings=m.load(cfg)
+    settings['lookup']=rule
+    config=home/'lookup.json'
+    m.save(config,settings)
+    joined=home/'join'
+    m.run(source,config,joined)
+    assert verify_run(joined,source,config)['originals_checked']
+    assert not verify_run(joined)['originals_checked']
+    ev=m.load(joined/'05_report/evidence.json')
+    links=ev['alignment']
+    assert ev['summary']==result['summary'] and links['left_rows']==links['joined_rows']==11
+    assert links['unused_right']==[3] and links['right_row_per_left']==[2]*4+[1]*5+[2]*2
+    assert 'cohort' not in m.load(joined/'01_input/snapshot.json')[0]
+    assert 'cohort' in m.load(joined/'01_input/aligned.json')[0]
+    dictionary.write_text(original+'01,B\n',encoding='utf8')
+    expect_error(lambda:verify_run(joined,source,config),'lookup input changed')
+    expect_error(lambda:m.run(source,config,joined),'changed')
+    expect_error(lambda:m.run(source,config,home/'duplicate'),'duplicate lookup key')
+    dictionary.write_text(original,encoding='utf8')
+    rule['cardinality']='one_to_one'
+    m.save(config,settings)
+    expect_error(lambda:m.run(source,config,home/'unique'),'duplicate left key')
+    rule['cardinality']='many_to_one'
+    m.save(config,settings)
+    source.write_text(source.read_text(encoding='utf8').replace('001,01,','001,1,'),encoding='utf8')
+    expect_error(lambda:m.run(source,config,home/'zero'),'unmatched left keys')
+    rule['unmatched']='keep'
+    m.save(config,settings)
+    kept=home/'missing'
+    m.run(source,config,kept)
+    assert m.load(kept/'01_input/alignment.json')['unmatched_left']==[1]
+    assert m.load(kept/'02_clean/decisions.json')[0]['issues']==['missing group']
+    assert verify_run(kept,source,config)['kept']==7
+    from lookup import align
+    _,audit=align([{'site':1}],[{'code':'1','label':'A'}],rule)
+    assert audit['unmatched_left']==[1] and audit['unused_right']==[1]
+    expect_error(lambda:align([{'site':'A'}],[{'code':'','label':'a'}],rule),'blank or duplicate')
+    expect_error(lambda:align([{'site':'A','cohort':'a'}],[{'code':'A','label':'b'}],rule),'collision')
+    print('PASS keyed joins preserve left rows, identifiers and raw data; bad cardinality, drift and missing keys detected')

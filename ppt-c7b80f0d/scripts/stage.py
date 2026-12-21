@@ -1,6 +1,8 @@
 """Prepare a partial structured handoff, preserving the custom contract for Agent review."""
 import json, sys, shutil, hashlib
 from pathlib import Path
+from deliver import required_fields
+from slide_review import summary, project
 
 def load(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -12,9 +14,12 @@ def sha(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 def keys(spec):
-    if isinstance(spec,list):
-        return [s if isinstance(s,str) else s.get('name') for s in spec if isinstance(s,(str,dict))]
+    required=list(dict.fromkeys(required_fields(spec)))
+    if required or isinstance(spec,list):
+        return required
     if isinstance(spec,dict):
+        if any(k in spec for k in ('required','fields','properties','required_fields','required_keys')):
+            return []
         return spec.get('required') if isinstance(spec.get('required'),list) else list(spec.get('properties',spec))
     return []
 
@@ -149,8 +154,10 @@ def stage(case,version,dest):
         if pg.get('missing_text_candidates'):
             exc.append({'page':i+1,'verify_text':pg['missing_text_candidates']})
     exc.append('Pending scientific, visual and contract review')
-    save(dest/'audit.json',audit)
+    review=summary(plan,pages,audit,dest)
+    audit['slide_review']=review
     data=dict(case_id=c['case_id'],status='partial',editable_source='presentation.pptx',
+              slides=review['slides'],slide_count=len(pages),
               export_artifact=pdf,content_map=[{k:pg[k] for k in ('page','role','claim','sources','seconds','uncertainty')} for pg in pages],
               compliance_checks={'audit':'audit.json','mapping':'pages.json','plan':'plan.json',
                                  'n_pages':len(pages),'seconds':sum(pg['seconds'] for pg in pages),
@@ -168,6 +175,7 @@ def stage(case,version,dest):
         'slide_count':('page_count','num_slides','slides_count','n_pages'),
     }
     derived={'editable_source':data['editable_source'],'export_artifact':pdf,'content_map':data['content_map'],
+             'page_audit':review['slides'],'slide_map':review['slides'],
              'speaker_notes':speaker,'preview':preview,'slide_count':len(pages)}
     filled=[]
     for k in todo:
@@ -180,8 +188,14 @@ def stage(case,version,dest):
                 break
         data[k]=value
     todo=[k for k in todo if k not in filled]
-    if todo:
-        exc.append({'fill_contract_fields':todo,'aliased':filled})
+    contract=c.get('output_contract')
+    data=project(data,contract)
+    if 'case_id' not in data:
+        raise ValueError('Closed schema omits case_id. Check official contract before delivery.')
+    if todo: exc.append({'fill_contract_fields':todo,'aliased':filled})
+    if 'exceptions' in data: data['exceptions']=project(exc,contract.get('properties',{}).get('exceptions')) if isinstance(contract,dict) else exc
+    audit['draft_review']={'status':'partial','fill_contract_fields':todo,'exceptions':exc}
+    save(dest/'audit.json',audit)
     save(dest/'result.json',data)
     print('partial handoff',len(pages),'pages,','missing custom fields',todo,'review items',len(exc))
     return data

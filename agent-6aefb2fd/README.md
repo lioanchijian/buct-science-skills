@@ -1,8 +1,11 @@
 # 可恢复的分析流程
 
     python -B pipeline.py demo.csv demo.json trial
+    python -B verify.py trial demo.csv demo.json
     python -B verify.py trial
     python -B pipeline.py demo.csv demo.json trial
+
+交付前优先传入原表和原配置。复核器重新读取原件、按规则重算每行去留，并把统计表、图上源行、报告数字与原表核对。只有运行目录时，可复核保存的快照和阶段间依赖，无法确认外部原件是否被替换。请使用生成该目录时的脚本版本。阶段摘要用于发现意外改动，不能证明外部来源真实。
 
 第一次顺序执行五个阶段；verify.py 只读复核检查点哈希、依赖链、SQL 统计、图源谱系与报告证据，发现被改动的文件即报错。第二次显示五次 verified-reuse。示例里 05_report/report.md 汇总两组均值 3 和 5 mV，05_report/evidence.json 保存高精度数值和 validation 核对块。01_input 保存快照及字段，02_clean 保存决策与子集，03_analysis 保存统计表（含最小值和最大值）与独立 SQL 复查（逐组核对 n、均值、范围与两遍法方差），04_plot 保存可编辑源对应的 PDF、SVG、PNG、灰度预览及坐标表。配置可用 expected_rows 断言版本行数。
 
@@ -27,6 +30,22 @@ CSV 要有唯一表头，默认 UTF-8 兼容 BOM，encoding 和 delimiter 可改
 | points | 仅 box，默认 true，叠加每个保留观测；false 时只显示箱与离群点 |
 | font、size_mm、dpi | 已安装的完整字体名、宽高毫米数与至少 300 的像素密度 |
 | rule_ref | 字典、工单或实验方案的真实出处 |
+
+## 连接字典和比较副本
+
+例如主表以 site 记录站点编号，站点字典以 code 为键、label 为分组。向配置加入下面的字段，再用 cohort 作为 group。
+
+    "lookup": {
+      "path": "sites.csv",
+      "on": {"site": "code"},
+      "take": {"label": "cohort"},
+      "cardinality": "many_to_one",
+      "unmatched": "error"
+    }
+
+路径相对配置文件，读取 SQLite 时另填 table。on 将左表键映射到右表键，可含多列。take 将右表字段映射到新增列，不能覆盖原列。键的类型、前导零和空格须一致。右表键不允许空值或重复。one_to_one 另要求左侧非空键唯一。默认遇到未匹配主表行即停止，只有工单允许时才设为 keep，保留主表行并把新增字段标为空。缺失分组仍按清洗规则排除。
+
+先核对 01_input/alignment.json。right_row_per_left 按主表顺序给出右表数据行号，序号从 1 开始，null 表示未匹配。unmatched_left 和 unused_right 应与预期相符。主表原件的快照仍在 snapshot.json，补列结果在 aligned.json。使用 mirror 时先核对原表与等价副本的完整行多重集，再关联字典。对照副本可提供 path、table、原表列到副本列的 map、numeric 数值列名列表和按原表字段列出的 null_tokens。多对多关系须按工单另写并复核。
 
 ## 解释边界
 

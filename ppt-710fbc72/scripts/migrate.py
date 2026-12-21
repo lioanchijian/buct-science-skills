@@ -71,9 +71,9 @@ def recover(obj,b,assets,ref):
     if mode=='text':
         b['text']=obj.text
     elif mode=='table':
-        if any(c.is_merge_origin or c.is_spanned for c in obj.table.iter_cells()):
-            raise ValueError('Check merged cells and rebuild from verified rows')
         b['table']=[[c.text for c in row.cells] for row in obj.table.rows]
+        b.update(grid_info(obj.table))
+        validate_grid(b['table'],b['merges'])
     elif mode=='image':
         if any(abs(q)>1e-5 for q in (obj.crop_left,obj.crop_right,obj.crop_top,obj.crop_bottom)):
             raise ValueError('Source picture is cropped. Review original and supply explicit replacement.')

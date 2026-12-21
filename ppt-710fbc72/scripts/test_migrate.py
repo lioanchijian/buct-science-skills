@@ -52,6 +52,28 @@ def smoke(d):
     assert new.slides[1].placeholders[11].text=='Lab'
     assert new.slides[1].placeholders[12].text=='2'
     print('PASS: adapted table and chart, target layout name and dimensions, all source objects mapped')
+    # Independent copy. Keep the earlier unmerged case intact.
+    merged=Presentation(src)
+    t=merged.slides[0].placeholders[1].table
+    t.cell(0,0).text='Group, time (ms)'
+    t.cell(0,1).text=''
+    t.cell(0,0).merge(t.cell(0,1))
+    t.cell(1,0).text='Trial A'
+    t.cell(2,0).text=''
+    t.cell(1,0).merge(t.cell(2,0))
+    t.columns[0].width,t.columns[1].width=Pt(180),Pt(112)
+    merged.save(d/'span.pptx')
+    write(d/'span.json',dict(plan,start=str(d/'span.pptx'),start_sha256=digest(d/'span.pptx')))
+    migrate(d/'span.json',d/'span',True)
+    recovered=Presentation(d/'span/talk.pptx').slides[0].placeholders[1].table
+    assert grid_info(recovered)['merges']==[[0,0,0,1],[1,0,2,0]]
+    assert [recovered.cell(i,1).text for i in (1,2)]==['4','7']
+    assert abs(recovered.columns[0].width/recovered.columns[1].width-180/112)<1e-5
+    for bad in ([[0,0,0,1],[0,1,1,1]], [[0,0,1,1]], [[-1,0,0,0]]):
+        try: validate_grid([['Title',''],['','4']],bad)
+        except ValueError: pass
+        else: raise AssertionError('Invalid span accepted')
+    print('PASS merged headers, values, column proportions and hidden-value protection')
     clean=read(d/'v2/styles.json')
     assert clean['integrity']['styles_unchanged'] and clean['integrity']['size_matches']
     assert clean['integrity']['slides']==2 and clean['integrity']['notes_present']==2

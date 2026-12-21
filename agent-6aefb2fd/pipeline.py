@@ -8,6 +8,7 @@ from contextlib import closing
 from source import read, save, sha, prepare, by_group, reconcile, fingerprint
 from draw import render, stats
 from svg_review import review
+from lookup import align, content_id
 import charts
 import matplotlib, PIL, numpy
 
@@ -25,6 +26,7 @@ def write_table(file, rows):
 
 def ingest(src, home, c, out):
     data, info = read(src, c)
+    info['snapshot_sha256']=content_id(data)
     save(out / "snapshot.json", data)
     save(out / "profile.json", info)
     expected = c.get("expected_rows")
@@ -35,10 +37,19 @@ def ingest(src, home, c, out):
         save(out/"comparison.json",compare)
         if not compare["match"]:
             raise ValueError("mirror differs, see comparison.json in incomplete directory")
+    if c.get('lookup'):
+        rule=c['lookup']
+        right,meta=read(Path(home)/rule['path'],rule)
+        joined,links=align(data,right,rule)
+        meta['snapshot_sha256']=content_id(right)
+        save(out/'lookup_rows.json',right)
+        save(out/'lookup_profile.json',meta)
+        save(out/'aligned.json',joined)
+        save(out/'alignment.json',links)
 
 
 def clean(raw, c, out):
-    rows = load(raw / "snapshot.json")
+    rows = load(raw / ("aligned.json" if c.get("lookup") else "snapshot.json"))
     p, log = prepare(rows, c)
     save(out / "decisions.json", log)
     save(out / "included.json", p)
@@ -135,13 +146,14 @@ def fmt(v):
     return "NA" if v is None else format(v, ".8g")
 
 
-def report(raw, cleaned, analysis, fig, c, out):
+def report_data(raw, cleaned, analysis, fig, c):
     info = load(raw / "profile.json")
     flow = load(cleaned / "flow.json")
     summaries = load(analysis / "summary.json")
     marks = load(fig / "marks.json")
     sensitivity=load(cleaned/"sensitivity.json")
     compare=load(raw/"comparison.json") if (raw/"comparison.json").exists() else None
+    alignment=load(raw/"alignment.json") if c.get("lookup") else None
     used = [i for g in marks["series"] for i in g["source_indices"]]
     want = [r["index"] for r in load(cleaned / "decisions.json") if r["action"] == "keep"]
     if sorted(used) != want or sum(g["n"] for g in summaries) != flow["n_out"]:
@@ -161,6 +173,10 @@ def report(raw, cleaned, analysis, fig, c, out):
         c["ylabel"] + " — sample SD uses n−1. NA denotes undefined.",
         "",
     ]
+    if alignment is not None:
+        text += [f"Lookup {alignment['cardinality']} · {alignment['left_rows']} input rows · "
+                 f"{alignment['joined_rows']} joined · {len(alignment['unmatched_left'])} unmatched · "
+                 f"{len(alignment['unused_right'])} unused dictionary rows.",""]
     for row in summaries:
         text.append(
             "- "
@@ -184,12 +200,9 @@ def report(raw, cleaned, analysis, fig, c, out):
         (fig / "caption.txt").read_text(encoding="utf8"),
         "Descriptive results only. No randomization, independence or causality assumed. Inspect the exclusion log for selection effects.",
     ]
-    (out / "report.md").write_text("\n".join(text) + "\n", encoding="utf8")
-    save(
-        out / "evidence.json",
-        dict(
+    evidence = dict(
             input=info,
-            sensitivity=sensitivity, comparison=compare,
+            sensitivity=sensitivity, comparison=compare,alignment=alignment,
             flow=flow,
             summary=summaries,
             indices=want,
@@ -198,8 +211,14 @@ def report(raw, cleaned, analysis, fig, c, out):
             validation=dict(passed=True, checks=["source_snapshot", "population_lineage",
                                                  "sql_count_mean_range_variance", "figure_summary",
                                                  "group_count"]),
-        ),
-    )
+        )
+    return "\n".join(text) + "\n", evidence
+
+
+def report(raw, cleaned, analysis, fig, c, out):
+    text, evidence = report_data(raw, cleaned, analysis, fig, c)
+    (out / "report.md").write_text(text, encoding="utf8")
+    save(out / "evidence.json", evidence)
 
 
 def run(src, cfg, root):
@@ -208,18 +227,22 @@ def run(src, cfg, root):
     signature = root / "run.json"
     if signature.exists() and load(signature).get("config") != cfg_hash:
         raise ValueError("configuration changed: use a new output root")
-    code = {k: sha(Path(__file__).with_name(k)) for k in ("pipeline.py", "draw.py", "source.py","svg_review.py")}
+    modules=("pipeline.py","draw.py","source.py","svg_review.py","charts.py","lookup.py","verify.py")
+    code = {k: sha(Path(__file__).with_name(k)) for k in modules}
     mirror=cfg.parent/c["mirror"]["path"] if c.get("mirror") else None
+    lookup=cfg.parent/c["lookup"]["path"] if c.get("lookup") else None
     identity = dict(
         data=fingerprint(src,c),
         name=src.name,
         config=cfg_hash,
+        config_content=content_id(c),
         code=code,
         python=platform.python_version(),
         matplotlib=matplotlib.__version__,
         pillow=PIL.__version__,
         sqlite=sqlite3.sqlite_version, numpy=numpy.__version__,
         mirror=fingerprint(mirror,c["mirror"]) if mirror else None,
+        lookup=fingerprint(lookup,c["lookup"]) if lookup else None,
     )
     root.mkdir(parents=True, exist_ok=True)
     if signature.exists() and load(signature) != identity:
@@ -248,6 +271,8 @@ def run(src, cfg, root):
 
     def unchanged():
         if (cfg_hash != sha(cfg) or fingerprint(src,c) != identity["data"] or
+                any(sha(Path(__file__).with_name(k))!=v for k,v in code.items()) or
+                (lookup and fingerprint(lookup,c["lookup"]) != identity["lookup"]) or
                 (mirror and fingerprint(mirror,c["mirror"]) != identity["mirror"])):
             raise ValueError("input changed during execution; use a new output root")
 
@@ -264,6 +289,7 @@ def run(src, cfg, root):
                 fn(*args, c, tmp)
                 if dest == raw:
                     if (load(tmp/"profile.json")["sha256"] != identity["data"] or
+                        (lookup and load(tmp/"lookup_profile.json")["sha256"] != identity["lookup"]) or
                         (mirror and load(tmp/"comparison.json")["mirror"]["sha256"] != identity["mirror"])):
                         raise ValueError("input changed during ingestion")
                 unchanged()
@@ -280,6 +306,12 @@ def run(src, cfg, root):
             save(root / "state.json", events)
             raise
         save(root / "state.json", events)
+    from verify import verify
+    try:
+        verify(root,src,cfg)
+    except Exception as exc:
+        save(root/"state.json",events+[dict(stage="verification",state="failed",error=str(exc))])
+        raise
     print(", ".join(e["stage"] + " " + e["state"] for e in events))
 
 

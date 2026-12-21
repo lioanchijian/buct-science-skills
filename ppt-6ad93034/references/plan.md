@@ -1,4 +1,4 @@
-# 计划接口与故障处理 · v1.1
+# 计划接口与故障处理 · v1.2
 
 Python 3.9–3.12。优先用环境预装模块，离线缺包时用获准的本地 wheel 仓库安装 `python -m pip install --no-index --find-links WHEELS -r requirements.txt`。依赖来自 PyPI 同名项目及其传递依赖。LibreOffice Impress 7+ 与目标语言字体来自运行环境，需能从 PATH 找到 soffice 或 libreoffice。脚本只读指定的正规 .pptx 和文档，不需要 Office 自动化、联网、账户或外部服务。只处理获准使用的材料，原图保留出处及使用限制。
 
@@ -27,6 +27,20 @@ Python 3.9–3.12。优先用环境预装模块，离线缺包时用获准的本
 - 每个来源含 file、loc（精确定位）、supports，PDF 必填 page（物理页从 1 起）。quote 可选，连续短原文在 PDF、TXT、MD、JSON、CSV、TSV 中检查，忽略空白、大小写和兼容字符。失败时查看版面、公式、连字符或 OCR，而非删除证据；matched 只表示文本出现。图像、公式和统计语义须人工或视觉逐项核对。
 - 输出示例结构为 talk.pptx、plan.json、pages.json、audit.json；真实导出成功另有 talk.pdf 和 page-001.png 等。audit.json 默认 partial，保留技术记录，不能直接交作 result.json。geometry、issues、missing_text_candidates 都是待看项，重叠可能属于底纹，文本顺序与字形也会影响搜索。geometry 的 `check overlap` 给出相交面积（pt²），`text overflow risk` 给出按字号与框宽估算的所需高度/框高比值，超过 1.08 时先删冗词、换布局或拆页，不要靠缩字掩盖；估算不替代逐页页图目检。audit.json 的 template_parts 记录原模板母版、版式、主题是否被改动（原部件任一变化即加 flag），notes 与输出新增的 notesMaster/theme2 只列在 added。
 - 页图过小用 PyMuPDF 提高矩阵倍率。若只有 pdftotext，可用 -layout -f N -l N 复查原文，用 pdftoppm -png 生成页图。导出失败检查磁盘、字体、LibreOffice 版本、临时配置目录和 stderr；可用环境已有实际渲染器重试并记录命令。缺失必要模块时保存页计划和已完成的证据，逐项区分 missing、unknown 和 failed。PDF 损坏或加密请求可读副本。不要把未导出的视图宣称为已检查。
+
+## 多级表头与版式证据
+
+原生表格允许给定合并范围、行高和列宽的相对权重。示例中的第一行跨两列，左下角是跨两行的组名。
+
+```json
+{"slot":1,"table":[["时间（ms）",""],["A","4"],["","7"]],"merges":[[0,0,0,1],[1,0,2,0]],"row_weights":[2,1,1],"col_weights":[3,2]}
+```
+
+合并范围按起始行、起始列、终止行、终止列排列。下标从 0 开始，包含两个端点。只在左上格放内容，其余格留空。范围重叠、越界、隐藏实值和非法权重都会停止生成。写入后重新打开 PPTX，逐格核对内容、合并范围和尺寸比例。单独检查换行、表格线与上下标。
+
+交付初稿的 slides 逐页列出证据位置、时长、版式、图表类型、编辑记录和导出检查。audit.json 的 slide_review 同时保留模板和成稿中的主题字体与颜色声明、实际对象边界和独立覆盖。PDF 实测文字颜色不包括图片中的字。主题一致不能证明每个字都用了目标字体。图片小于槽位面积 40% 时提示人工复核，这是检查留白的经验阈值。不能为了填满槽位拉伸图片。
+
+显式设置 additionalProperties 为 false 且有 properties 时，初稿仅保留对应层的允许字段。逐项核对自定义结构、缺项和数据类型，再用 deliver.py 验收。若契约不容纳 slides，完整记录仍在 audit.json。工单不允许附带其他文件时，先在工作区审阅再按契约分发。
 
 ## 数字、图表和交付证据
 

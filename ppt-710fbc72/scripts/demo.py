@@ -51,6 +51,17 @@ def check(d):
     assert 'repeatability' in notes(p.slides[0])
     assert p.slides[1].placeholders[2].chart.series[0].values[1]==7
     assert info[1]['master']==info[0]['master']
+    from stage import stage
+    case=d/'case.json'
+    write(case,dict(case_id='demo',output_contract=dict(type='object',additionalProperties=False,
+         required=['case_id','slides','slide_count'],properties=dict(case_id={'type':'string'},
+         slides={'type':'array'},slide_count={'type':'integer'}))))
+    staged=stage(case,out,d/'closed')
+    assert set(staged)=={'case_id','slides','slide_count'} and staged['slide_count']==2
+    assert all(pg['template']['theme_palette_and_fonts_match'] and pg['source_refs'] for pg in staged['slides'])
+    assert staged['slides'][1]['talk']['end_s']==25 and staged['slides'][1]['talk']['start_s']==15
+    assert read(d/'closed/audit.json')['draft_review']['status']=='partial'
+    print('PASS: closed schema, full deck theme, timing and source map')
     values={r['literal']:r for r in info[0]['number_review']}
     assert values['4']['state']=='quote_token' and values['7']['state']=='unlinked'
     from claim_check import inspect_page

@@ -12,6 +12,7 @@ from pptx.enum.shapes import PP_PLACEHOLDER as PH
 from lxml import etree as ET
 from chart_info import describe_chart, data_for, apply_format, compare_native
 from claim_check import attach as attach_numbers
+from native_table import grid_info, validate_grid, arrange, verify_grid
 
 def read(path):
     return json.loads(Path(path).read_text(encoding='utf-8-sig'))
@@ -35,6 +36,8 @@ def box(s):
 
 def inventory(s):
     d=dict(id=s.shape_id,name=s.name,pt=box(s),text=text_of(s))
+    if s.has_table:
+        d['table_grid']=grid_info(s.table)
     if s._element.tag==qn('p:pic'):
         nv=s._element.find('.//'+qn('p:cNvPr'))
         d['alt']=nv.get('descr','') if nv is not None else ''
@@ -152,8 +155,7 @@ def insert(sl,b,slot,rect):
     elif 'table' in b:
         from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
         rows=b['table']
-        if not rows or not rows[0] or len({len(r) for r in rows})!=1:
-            raise ValueError('Ragged table')
+        validate_grid(rows,b.get('merges',[]))
         obj=sl.shapes.add_table(len(rows),len(rows[0]),*rect)
         numeric={j for j in range(len(rows[0])) if len(rows)>1 and
                  all(re.fullmatch(r'[\s+\-−0-9.,%‰Ee±]+',str(r[j])) for r in rows[1:])}
@@ -164,6 +166,7 @@ def insert(sl,b,slot,rect):
                 cell.vertical_anchor=MSO_ANCHOR.MIDDLE
                 if j in numeric:
                     for para in cell.text_frame.paragraphs: para.alignment=PP_ALIGN.RIGHT
+        arrange(obj.table,b,rect)
     elif 'chart' in b:
         from pptx.enum.chart import XL_CHART_TYPE
         c=b['chart']
@@ -394,6 +397,7 @@ def inspect_export(path,folder,p,version):
                         if norm(piece) and norm(piece) not in raw:
                             lost.append([ob.shape_id,piece])
             audit.append(dict(png=name,sha256=digest(folder/name),missing_text_candidates=lost,fonts=sorted({s['font'] for s in spans}),
+                              ink_rgb=sorted({'#%06X'%s['color'] for s in spans if isinstance(s.get('color'),int)}),
                               min_pt=min((round(s['size'],1) for s in spans),default=None),
                               images=len(pg.get_image_info()),page_pt=list(pg.rect)))
     return dict(state='exported' if len(audit)==len(p.slides) else 'page_count_mismatch',
@@ -430,6 +434,11 @@ def build(planfile,output,skip=False):
     assert len(p.slides)==len(index)
     for i,sl in enumerate(p.slides):
         index[i].update(slideinfo(sl),geometry=geometry(sl,p))
+        planned=[b for b in pages[i]['blocks'] if 'table' in b]
+        native=[s.table for s in sl.shapes if s.has_table]
+        if len(planned)!=len(native): raise ValueError('Table count after save')
+        for spec,table in zip(planned,native):
+            verify_grid(table,spec)
         specs=[b['chart'] for b in pages[i]['blocks'] if 'chart' in b]
         saved=[s.chart for s in sl.shapes if s.has_chart]
         if len(saved)!=len(specs): raise ValueError('Chart count after save')

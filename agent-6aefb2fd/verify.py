@@ -7,9 +7,11 @@ the analysis table, plot lineage and report evidence without writing files.
 import csv, hashlib, json, sqlite3, sys
 from collections import Counter, defaultdict
 from contextlib import closing
-from math import isclose
+from math import isclose, isfinite, fsum
 from pathlib import Path
-from statistics import mean, stdev
+from statistics import mean, stdev, median
+from lookup import align, content_id
+from source import read, prepare, reconcile, signature
 
 STAGES = ["01_input", "02_clean", "03_analysis", "04_plot", "05_report"]
 DEPS = {"01_input": [], "02_clean": ["01_input"], "03_analysis": ["02_clean"],
@@ -40,23 +42,78 @@ def check_checkpoints(root):
     return state
 
 
-def check_input(root):
+def check_input(root,src,cfg):
     identity = load(root / "run.json")
     profile = load(root / "01_input/profile.json")
     snapshot = load(root / "01_input/snapshot.json")
     if profile.get("sha256") != identity.get("data") or len(snapshot) != profile.get("n"):
         raise ValueError("input snapshot or hash mismatch")
     config = load(root / "config.json")
-    return config, identity, profile
+    if content_id(config)!=identity.get('config_content'):
+        raise ValueError('configuration changed')
+    expected_code=('pipeline.py','draw.py','source.py','svg_review.py','charts.py','lookup.py','verify.py')
+    if identity.get('code')!={f:sha(Path(__file__).with_name(f)) for f in expected_code}:
+        raise ValueError('implementation changed; verify with the recorded version')
+    if (content_id(snapshot)!=profile.get('snapshot_sha256') or
+            profile['exact_repeats']!=len(snapshot)-len({signature(r.values()) for r in snapshot}) or
+            profile['fields']!=list(snapshot[0])):
+        raise ValueError('source snapshot changed')
+    if (src is None)!=(cfg is None): raise ValueError('pass both source and original configuration')
+    if src is not None:
+        src,cfg=Path(src),Path(cfg)
+        if sha(cfg)!=identity['config'] or json.loads(cfg.read_text(encoding='utf-8-sig'))!=config:
+            raise ValueError('original config changed')
+        original,info=read(src,config)
+        info['snapshot_sha256']=content_id(original)
+        if info!=profile or info['snapshot_sha256']!=content_id(snapshot):
+            raise ValueError('source differs from snapshot')
+    if config.get('mirror'):
+        comparison=load(root/'01_input/comparison.json')
+        if not comparison['match'] or comparison['mirror']['sha256']!=identity['mirror']:
+            raise ValueError('mirror comparison mismatch')
+        if src is not None and comparison!=reconcile(snapshot,config,cfg.parent):
+            raise ValueError('original mirror changed')
+    if config.get('lookup'):
+        folder=root/'01_input'
+        right=load(folder/'lookup_rows.json')
+        meta=load(folder/'lookup_profile.json')
+        rule=config['lookup']
+        if meta['sha256']!=identity['lookup'] or meta['snapshot_sha256']!=content_id(right):
+            raise ValueError('lookup snapshot changed')
+        if src is not None:
+            orig,record=read(cfg.parent/rule['path'],rule)
+            record['snapshot_sha256']=content_id(orig)
+            if record!=meta: raise ValueError('lookup input changed')
+        snapshot,links=align(snapshot,right,rule)
+        if links!=load(folder/'alignment.json') or content_id(snapshot)!=content_id(load(folder/'aligned.json')):
+            raise ValueError('lookup lineage drift')
+    return config,identity,profile,snapshot
 
 
-def check_clean(root, profile):
+def check_clean(root, profile, snapshot, config):
     decisions = load(root / "02_clean/decisions.json")
     included = load(root / "02_clean/included.json")
     flow = load(root / "02_clean/flow.json")
     with (root / "02_clean/clean.csv").open(encoding="utf8", newline="") as f:
         rows = list(csv.DictReader(f))
     keep = [r["index"] for r in decisions if r["action"] == "keep"]
+    projected,log=prepare(snapshot,config)
+    if content_id(log)!=content_id(decisions) or content_id(projected)!=content_id(included):
+        raise ValueError('decisions or included data differ from original rows and mapping')
+    expected_csv=[{k:'' if v is None else str(v) for k,v in point.items()} for point in projected]
+    if rows!=expected_csv: raise ValueError('clean CSV values differ from included points')
+    raw=[]
+    for row in snapshot:
+        try: value=float(str(row[config['y']]).replace('−','-'))
+        except (TypeError,ValueError): continue
+        if isfinite(value):raw.append(value)
+    sensitivity=load(root/'02_clean/sensitivity.json')
+    avg=mean(r['y'] for r in projected)
+    check=dict(raw_n=len(raw),raw_mean=mean(raw) if raw else None,analysis_n=len(projected),
+               analysis_mean=avg,difference=avg-mean(raw) if raw else None,
+               omitted=[r['index'] for r in log if r['action']=='exclude'])
+    if any(sensitivity.get(k)!=v for k,v in check.items()):
+        raise ValueError('sensitivity comparator differs from source')
     if [r["index"] for r in included] != keep or [int(r["index"]) for r in rows] != keep:
         raise ValueError("clean projection disagrees with keep decisions")
     if (flow.get("n_in"), flow.get("n_out"), flow.get("n_excluded")) != (
@@ -86,10 +143,34 @@ def check_analysis(root, rows):
         vq = ("select a.g,avg((a.v-b.m)*(a.v-b.m)) from audit a join "
               "(select g,avg(v) m from audit group by g) b on a.g=b.g group by a.g order by a.g")
         var = {g: v for g, v in db.execute(vq)}
+    evidence=load(root/'03_analysis/sql_review.json')
+    if (evidence.get('groups')!={k:list(v) for k,v in sql.items()} or
+            evidence.get('variance_check')!='passed' or evidence.get('query')!=q or evidence.get('variance_query')!=vq):
+        raise ValueError('SQL evidence mismatch')
     for row in summary:
         ys = [p["y"] for p in groups[row["group"]]]
         n = len(ys)
         exp_sd = stdev(ys) if n > 1 else None
+        ordered=sorted(ys)
+        def percentile(q):
+            h=(n-1)*q
+            a=int(h)
+            return ordered[a]+(h-a)*(ordered[min(n-1,a+1)]-ordered[a])
+        for field,number in [('median',median(ys)),('q1',percentile(.25)),('q3',percentile(.75))]:
+            if not isclose(row[field],number,rel_tol=1e-12,abs_tol=1e-12):
+                raise ValueError('incorrect quartile or median')
+        if n==1 and row['sd'] is not None:raise ValueError('sample SD requires at least two values')
+        if 'x' in groups[row['group']][0]:
+            xs=[p['x'] for p in groups[row['group']]]
+            u,v=mean(xs),mean(ys)
+            xx=fsum((x-u)**2 for x in xs)
+            yy=fsum((y-v)**2 for y in ys)
+            xy=fsum((x-u)*(y-v) for x,y in zip(xs,ys))
+            slope=xy/xx if xx else None
+            wanted={'ols_slope':slope,'ols_intercept':v-slope*u if xx else None,
+                    'pearson_r':xy/(xx*yy)**.5 if xx and yy else None}
+            if any(k not in row or row[k]!=value for k,value in wanted.items()):
+                raise ValueError('association changed')
         checks = [row["n"] == n, row["min"] == min(ys), row["max"] == max(ys),
                   isclose(row["mean"], mean(ys), rel_tol=1e-10, abs_tol=1e-12)]
         if exp_sd is not None:
@@ -130,6 +211,15 @@ def check_plot(root, config, summary, keep):
     kind = config.get("kind", "scatter" if config.get("x") else "interval")
     if marks.get("kind") != kind:
         raise ValueError("figure kind mismatch")
+    pts=load(root/'02_clean/included.json')
+    for series in marks['series']:
+        subset=[p for p in pts if p['group']==series['group']]
+        if kind in ('line','ecdf'):
+            subset.sort(key=lambda p:p['x' if kind=='line' else 'y'])
+        if (series['ids']!=[p['id'] for p in subset] or series['source_indices']!=[p['index'] for p in subset]):
+            raise ValueError('figure identity mismatch')
+        if kind in ('scatter','line') and (series['x']!=[p['x'] for p in subset] or series['y']!=[p['y'] for p in subset]):
+            raise ValueError('figure coordinate mismatch')
     if not (root / "04_plot/caption.txt").read_text(encoding="utf8").strip():
         raise ValueError("empty caption")
     if (root / "04_plot/figure.png").read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
@@ -149,35 +239,52 @@ def check_report(root, summary, keep, flow, profile):
     ev = load(root / "05_report/evidence.json")
     if ev.get("summary") != summary or ev.get("indices") != keep or ev.get("flow") != flow:
         raise ValueError("evidence differs from stages")
-    if ev.get("input", {}).get("sha256") != profile.get("sha256"):
+    if ev.get("input") != profile:
         raise ValueError("evidence input hash differs")
+    for key,name in [('sensitivity','02_clean/sensitivity.json'),('comparison','01_input/comparison.json'),
+                     ('alignment','01_input/alignment.json')]:
+        p=root/name
+        if ev.get(key)!=(load(p) if p.is_file() else None):
+            raise ValueError('evidence mismatch: '+key)
     if not ev.get("validation", {}).get("passed"):
         raise ValueError("validation block not passed")
-    for rel in ev.get("files", []):
-        if not (root / rel).is_file():
-            raise ValueError("evidence references missing file " + rel)
     text = (root / "05_report/report.md").read_text(encoding="utf8")
+    def fmt(v):return 'NA' if v is None else format(v,'.8g')
     for row in summary:
-        if str(row["group"]) not in text:
-            raise ValueError("report omits group " + str(row["group"]))
+        expected='- '+str(row['group'])+' — '+', '.join(k+'='+fmt(v) for k,v in row.items() if k!='group')
+        if text.splitlines().count(expected)!=1:
+            raise ValueError("report differs for group " + str(row["group"]))
+    if len(summary)>1:
+        a,b=summary[:2]
+        expected=f"Observed mean difference ({a['group']} minus {b['group']}) = {fmt(a['mean']-b['mean'])} in response units."
+        if expected not in text: raise ValueError('report contrast differs')
+    from pipeline import report_data
+    wanted, expected_ev=report_data(root/'01_input', root/'02_clean', root/'03_analysis',
+                                    root/'04_plot', load(root/'config.json'))
+    if content_id(ev)!=content_id(expected_ev) or text!=wanted:
+        raise ValueError('report text or evidence fields differ from rechecked inputs')
+    for rel in expected_ev['files']:
+        if not (root / rel).is_file():
+            raise ValueError('evidence references missing file '+rel)
     return ev
 
 
-def verify(root):
+def verify(root,src=None,cfg=None):
     root = Path(root)
     state = check_checkpoints(root)
-    config, identity, profile = check_input(root)
-    rows, keep = check_clean(root, profile)
+    config, identity, profile, snapshot = check_input(root,src,cfg)
+    rows, keep = check_clean(root,profile,snapshot,config)
     summary = check_analysis(root, rows)
     check_plot(root, config, summary, keep)
     flow = load(root / "02_clean/flow.json")
     check_report(root, summary, keep, flow, profile)
     return dict(checked=True, stages=len(state), rows=profile.get("n"), kept=len(keep),
-                groups=len(summary), groups_checked=[r["group"] for r in summary])
+                groups=len(summary),originals_checked=src is not None,groups_checked=[r["group"] for r in summary])
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("verify.py RUN_DIR")
-    result = verify(sys.argv[1])
+    if len(sys.argv) not in (2,4):
+        raise SystemExit("verify.py RUN_DIR [SOURCE CONFIG]")
+    result = verify(*sys.argv[1:])
+    print('Original inputs rechecked' if result['originals_checked'] else 'Snapshot only; external originals not supplied')
     print("PASS verified", result["rows"], "input rows,", result["kept"], "kept,", result["groups"], "groups")

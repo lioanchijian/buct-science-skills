@@ -23,6 +23,18 @@ def smoke(d):
     assert not read(d/'v2/diff.json')[1]['changed']
     assert Presentation(d/'v2/talk.pptx').slides[0].placeholders[1].table.cell(1,0).text=='Blue'
     assert digest(base)==plan['sha256']
+    native=sl.placeholders[1]
+    cell=native.table.cell(1,1)
+    for value,piece in [('40.2','4'),('-4.0','4.0'),('1.4e-3','1.4'),('1,400','400')]:
+        cell.text=value
+        op=dict(op='cell',id=native.shape_id,cell=[1,1],before=piece,after='7',why='test')
+        try: patch_slide(sl,op)
+        except ValueError: pass
+        else: raise AssertionError('Accepted part of a number')
+        assert cell.text==value
+        patch_slide(sl,dict(op,before=value,after='4'))
+        assert cell.text=='4'
+    print('PASS: numeric edits require the full measurement')
     sl=p.slides[1]
     chart=sl.placeholders[2]
     chart.chart.replace_data(data_for(dict(categories=['15','50'],series={'Trial A':[.425,.5525]},

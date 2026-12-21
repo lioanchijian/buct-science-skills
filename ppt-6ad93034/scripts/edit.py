@@ -36,6 +36,13 @@ def replace_text(tf,op):
     old=op['before']
     if not old or tf.text.count(old)!=1:
         raise ValueError('Expected exactly one text match')
+    start=tf.text.index(old)
+    end=start+len(old)
+    # Check against the complete field, including numbers split across runs.
+    numeric=r'[+\-−]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+\-−]?\d+)?'
+    for hit in re.finditer(numeric,tf.text):
+        if hit.start()<start<hit.end() or hit.start()<end<hit.end():
+            raise ValueError('Partial numeric match. Supply the complete number or full field.')
     for para in tf.paragraphs:
         for run in para.runs:
             if old in run.text and '\n' not in op['after']:

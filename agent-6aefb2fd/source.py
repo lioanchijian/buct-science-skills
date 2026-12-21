@@ -100,7 +100,7 @@ def reconcile(rows, cfg, home):
     if (set(mapping) != set(rows[0]) or len(set(mapping.values())) != len(mapping)
             or set(mapping.values()) != set(mirror[0])):
         raise ValueError("mirror.map must be a bijection over all columns")
-    numeric = set(other.get("numeric", [cfg[k] for k in ("x", "y") if cfg.get(k)]))
+    numeric = set(other.get("numeric", [cfg[k] for k in ("x", "y") if cfg.get(k) in mapping]))
     nulls = other.get("null_tokens", {})
     if not (numeric | set(nulls)) <= set(mapping):
         raise ValueError("unknown mirror fields")
