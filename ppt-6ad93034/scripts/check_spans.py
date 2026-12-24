@@ -1,4 +1,60 @@
 """Guard a cross-run text repair, including an interval and a native table."""
+import sys
+def reorder(folder):
+    p=Presentation()
+    for i,k in enumerate([0,1,5],1):
+        sl=p.slides.add_slide(p.slide_layouts[k])
+        sl.shapes.title.text='Topic '+str(i)
+        sl.notes_slide.notes_text_frame.text='Notes '+str(i)
+    p.slides[0].shapes.title.click_action.target_slide=p.slides[1]
+    src=folder/'original-order.pptx'
+    p.save(src)
+    note=folder/'order.txt'
+    note.write_text('New name',encoding='utf8')
+    old=p.slides[1].shapes.title
+    plan=dict(case_id='ordering',sparse=True,start=str(src),sha256=digest(src),count=3,budget_s=90,
+        audience='Lab',changes=['Move results forward'],page_order=[2,3,1],reorder_reason='Results first',
+        pages=[dict(page=2,role='Results',seconds=28,claim='New name',
+            sources=[dict(file=str(note),loc='L1',supports='New name')],
+            ops=[dict(op='text',id=old.shape_id,before='Topic 2',after='New name',why='Correct heading')])])
+    f=folder/'order.json'
+    write(f,plan)
+    version=folder/'ordered'
+    r=revise(f,version,True)
+    assert r['touched_pages']==[1] and not r['unexpected_pages']
+    assert r['fidelity']['untouched_pages_byte_identical']==[2,3]
+    assert [m['original_page'] for m in r['page_order_map']]==[2,3,1]
+    slides=Presentation(version/'talk.pptx').slides
+    assert [notes(sl) for sl in slides]==['Notes 2','Notes 3','Notes 1']
+    assert [sl.shapes.title.text for sl in slides]==['New name','Topic 3','Topic 1']
+    assert slides[2].shapes.title.click_action.target_slide.slide_id==slides[0].slide_id
+    write(folder/'case.json',dict(case_id='ordering',output_contract={}))
+    dest=folder/'review-order'
+    stage(folder/'case.json',version,dest)
+    review=read(dest/'audit.json')['slide_review']['slides']
+    assert [v['source_pages'] for v in review]==[[2],[3],[1]]
+    assert [v['talk']['seconds'] for v in review]==[28,None,None]
+    assert all(v['template']['requested_layout']==v['template']['actual_layout'] for v in review)
+    assert [v['changed_xml'] for v in review]==[True,False,False]
+    assert [v['changed'] for v in read(dest/'diff.json')]==[True,False,False]
+    rerun=folder/'rerun'
+    revise(dest/'plan.json',rerun,True)
+    assert read(rerun/'plan.json')['reviewed_pages']==[2]
+    assert read(rerun/'pages.json')==read(dest/'pages.json')
+    for invalid in ([1,2],[3,3,1],[True,2,3],[3,2,0]):
+        write(f,dict(plan,page_order=invalid))
+        try:revise(f,folder/'invalid',True)
+        except ValueError as e:assert 'page_order' in str(e)
+        else:raise AssertionError('Invalid order accepted')
+    assert not (folder/'invalid').exists()
+    print('PASS slide IDs, notes, internal link, per-page diff, sparse timing and invalid permutations')
+
+if __name__=='__main__':
+    sys.dont_write_bytecode=True
+    if any(x in ('--help','-h') for x in sys.argv[1:]):
+        print('Usage: python -B check_spans.py')
+        print(__doc__ or 'Run the local regression checks.')
+        raise SystemExit(0)
 from edit import *
 from claim_check import inspect_page
 from stage import stage
@@ -73,3 +129,4 @@ if __name__=='__main__':
     with tempfile.TemporaryDirectory() as work:
         sample(Path(work))
         groups(Path(work))
+        reorder(Path(work))

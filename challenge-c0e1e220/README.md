@@ -1,4 +1,4 @@
-# 可复核科研统计 1.6.0
+# 可复核科研统计 1.7.0
 
 独立的统计分析 Skill。入口见 [SKILL.md](SKILL.md)。核心命令生成可重放的统计证据集，Agent 按当次任务补齐科学判断、正式契约和报告。仅面向已有数据的分析，实验设计、样本量规划与论文写作在范围外。
 
@@ -56,7 +56,7 @@ python -B check_adjusted.py
 
 `missing_audit.csv` 和 `duplicate_audit.csv` 检查清洗前的缺失与完全重复行。`outlier_audit.csv` 对声明的数值字段做 IQR 筛查，命中不自动删行。`mismatch_audit.csv` 列出类型或水平与字典不符的观测。
 
-核查脚本校验清单，从原计划和原始输入重新执行，并对照纳入记录、结果和报告。Welch 与合并方差 t 检验、Pearson 相关及斜率、调整模型主系数及其 HC3 推断另用独立公式复算。其余方法依靠重跑核对。检查返回的 `separate_formula_checks` 确认覆盖范围，仍须审阅设计和解释。
+核查脚本校验清单，从原计划和原始输入重新执行，并对照纳入记录、结果和报告。Welch 与合并方差 t 检验、配对 t 和 dz、Welch 与经典单因素方差分析、Spearman 系数、Pearson 相关及斜率、调整模型主系数及其 HC3 推断另用独立公式复算。Spearman 的置换概率仍按原程序重跑。其余方法依靠重跑核对。检查返回的 `separate_formula_checks` 确认覆盖范围，仍须审阅设计和解释。
 
 ## 按预设协变量调整
 
@@ -106,3 +106,9 @@ python -B check_adjusted.py
 ## 核查和维护
 
 `analysis.json` 含环境与规则、变量概况、分组顺序、纳入/排除记录号、异常栅栏、诊断、独立 SQL 聚合复算、统计、逐一剔除审计和敏感性结果；`source.*` 与可选 `mirror.*` 为字节快照；`raw.json` 按查询顺序冻结行，`clean.csv` 保留 _record，`events.csv` 逐事件记录（多事件不等于多行）。CSV 作为数据读取，含不受信文本时按纯文本导入表格工具。SQLite 无稳定隐含顺序保证，用业务键与 raw.json 联合定位。SQL 复核在同一纳入集上独立核算，不能排除共同的选择偏差。图见 plot_NN.png。复算包含脚本与 replay.json，manifest.json 用 SHA-256 检查字节变动。状态 computed 退出 0，partial/failed 退出 2，查看 alerts、warnings 与可能的 failure.log 后改新目录重跑。不可写目录、参数错误和缺包可能在落盘前失败，须保存 stderr。修改方法时同步改脚本、版本、演示和自测，按版本比较样本集与结果。
+
+## 配对效应量与极端输入
+
+配对顺序以 `order` 为准，报告有效对数及无法配对的原始行。先取第一条件减第二条件，再用差值的均值除以其样本标准差。`verify_recompute.py` 重新核对配对 ID 与方向，并用 t 除以有效对数的平方根核对 dz。重采样时以配对差值为单位。差值固定、相关变量无变异或某组恒定时，保留描述结果，在 `unavailable` 记录原因和空推断字段，状态为 partial。该限制是本工具对退化输入的保守处理。
+
+方差、四分位距、相关和 SQLite 样本方差在移去共同基数后计算。原值在读入浮点数之前已失去的小数位无法恢复。`python -B selftest.py` 覆盖乱序、反向差值、大基数、未配对记录、零方差和故意写反效应符号。

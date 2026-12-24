@@ -39,12 +39,17 @@ def ci(est,se,df,alpha):
 def describe(v,a):
     n=len(v)
     if n==0:return dict(n=0)
-    lo,q1,med,q3,hi=np.percentile(v,[0,25,50,75,100])
+    v=np.asarray(v,dtype=float)
+    origin=float(v[0])
+    lo,hi=float(v.min()),float(v.max())
+    v=v-origin
+    q1,med,q3=np.percentile(v,[25,50,75])
     sd=np.std(v,ddof=1) if n>1 else None
-    r=dict(n=n,mean=np.mean(v),sd=sd,min=lo,q1=q1,median=med,q3=q3,max=hi,iqr=q3-q1,
-           mean_t_ci=ci(np.mean(v),sd/np.sqrt(n),n-1,a) if n>1 and sd>0 else None,
+    r=dict(n=n,mean=origin+np.mean(v),sd=sd,min=lo,q1=origin+q1,median=origin+med,q3=origin+q3,max=hi,iqr=q3-q1,
+           mean_t_ci=[x+origin for x in ci(np.mean(v),sd/np.sqrt(n),n-1,a)] if n>1 and sd>0 else None,
            skew=s.skew(v,bias=False) if hi>lo and n>2 else None,
            excess_kurtosis=s.kurtosis(v,bias=False) if hi>lo and n>3 else None)
+    if hi==lo:r['variation_note']='single observation' if n==1 else 'zero sample variance'
     if hi>lo and 3<=n<=5000:
         w,p=s.shapiro(v)
         r['shapiro']=dict(W=w,p=p)
@@ -87,7 +92,7 @@ def _loo_contrast(x,y,mode,a):
 def _loo_assoc(x,y,method,cap):
     n=len(x)
     if n>cap or n<5:return None
-    xs=x-np.mean(x);ys=y-np.mean(y)
+    xs=x-x[0];ys=y-y[0]
     est=[];pv=[]
     for i in range(n):
         xi=np.delete(xs,i);yi=np.delete(ys,i)
@@ -240,11 +245,12 @@ def paired(x,y,a,b,rng,mode='t'):
             result['bootstrap']=boot([d],hl_shift,rng,b,a)
         return result
     t,p=s.ttest_1samp(dd,-origin)
-    def dz(v):return v.mean()/v.std(ddof=1) if np.ptp(v)>0 else np.nan
+    # The paired null is zero, even when computation uses a nonzero origin.
+    def dz(v):return (v.mean()+origin)/v.std(ddof=1) if np.ptp(v)>0 else np.nan
     return dict(test='paired t',stat=float(t),p=float(p),df=n-1,difference=describe(d,a),
-                effect='paired mean_diff',estimate=float(d.mean()),
+                effect='paired mean_diff',estimate=float(dd.mean()+origin),
                 ci=[float(k)+origin for k in ci(dd.mean(),s.sem(dd),n-1,a)],
-                dz=float(dz(dd)),dz_bootstrap=boot([dd],dz,rng,b,a))
+                dz=float(dz(dd)),dz_bootstrap=boot([np.sort(dd)],dz,rng,b,a))
 
 def rank_test(x,y,mode,rng,draws):
     """Two-sided |rho| for random pairings conditional on observed marginal ranks."""
@@ -288,7 +294,7 @@ def association(x,y,a,b,rng,method,spearman_p='auto',permutations=9999):
     need(n>=4 and np.ptp(x)>0 and np.ptp(y)>0,'need >=4 complete pairs with variation')
     need(method in ['pearson','spearman'],'unknown correlation method')
     if method=='pearson':
-        xs=np.asarray(x,dtype=float)-np.mean(x);ys=np.asarray(y,dtype=float)-np.mean(y)
+        xs=np.asarray(x,dtype=float)-x[0];ys=np.asarray(y,dtype=float)-y[0]
         r,p=s.pearsonr(xs,ys)
         boundary=abs(r)>=1-8*np.finfo(float).eps
         limits=np.tanh(np.arctanh(r)+s.norm.ppf([a/2,1-a/2])/np.sqrt(n-3)) if not boundary else None
@@ -297,7 +303,7 @@ def association(x,y,a,b,rng,method,spearman_p='auto',permutations=9999):
         result=dict(test='Pearson',n=n,effect='r',estimate=float(r),ci=[float(k) for k in limits] if limits is not None else None,
                     p=None if boundary else float(p),df=n-2,
                     stat=None if boundary else float(r*np.sqrt((n-2)/(1-r*r))),
-                    OLS=dict(intercept=float(np.mean(y)-fit.slope*np.mean(x)),slope=float(fit.slope),
+                    OLS=dict(intercept=float((y[0]-fit.slope*x[0])+fit.intercept),slope=float(fit.slope),
                              slope_ci=None if boundary else [float(k) for k in ci(fit.slope,fit.stderr,n-2,a)],R2=float(r*r),
                              residual_rms=float(np.sqrt(np.mean(residual**2))),largest_abs_residual=float(max(abs(residual)))))
         loo=_loo_assoc(x,y,'pearson',LOO_MAX)

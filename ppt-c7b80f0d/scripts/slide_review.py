@@ -99,7 +99,7 @@ def summary(plan,pages,audit,folder):
         render={'state':preview['state']}
         if len(observed)>=i:
             render.update({k:v for k,v in observed[i-1].items() if k in
-                           ('png','fonts','min_pt','images','ink_rgb','missing_text_candidates','page_pt')})
+                           ('png','fonts','min_pt','images','ink_rgb','missing_text_candidates','page_pt','legibility')})
         refs=[{k:src[k] for k in ('file','page','loc','supports','quote_check','location_check') if k in src}
               for src in pg['sources']]
         issues=list(pg.get('issues',[]))+list(pg.get('geometry',[]))
@@ -114,6 +114,9 @@ def summary(plan,pages,audit,folder):
                 if check.get('alerts'): issues.append({'id':check['id'],'alerts':check['alerts']})
         if render['state']!='exported' or render.get('missing_text_candidates'):
             issues.append('Check PDF against slide')
+        for label,values in render.get('legibility',{}).items():
+            if label!='checked' and values:
+                issues.append(dict(review=label,count=len(values) if isinstance(values,list) else values))
         rejected=[e for e in audit.get('rejected',[]) if e['page']==i]
         proof=dict(page=i,role=pg['role'],claim=pg['claim'],source_refs=refs,
                    talk={'start_s':offset,'end_s':offset+pg['seconds'],'notes_present':bool(pg.get('notes','').strip())},

@@ -84,7 +84,7 @@ def summary(plan,pages,audit,folder):
     offset=0
     for i,(sl,pg,req) in enumerate(zip(p.slides,pages,plan['pages']),1):
         layout=sl.slide_layout
-        target=source.slides[i-1].slide_layout if 'edits' in pg else templates[req['layout']]
+        target=source.slides[pg.get('original_page',i)-1].slide_layout if 'edits' in pg else templates[req['layout']]
         actual_layout=str(layout.part.partname)
         actual_master=str(layout.slide_master.part.partname)
         if (pg['layout'],pg['master'])!=(actual_layout,actual_master):
@@ -99,7 +99,7 @@ def summary(plan,pages,audit,folder):
         render={'state':preview['state']}
         if len(observed)>=i:
             render.update({k:v for k,v in observed[i-1].items() if k in
-                           ('png','fonts','min_pt','images','ink_rgb','missing_text_candidates','page_pt')})
+                           ('png','fonts','min_pt','images','ink_rgb','missing_text_candidates','page_pt','legibility')})
         refs=[{k:src[k] for k in ('file','page','loc','supports','quote_check','location_check') if k in src}
               for src in pg['sources']]
         issues=list(pg.get('issues',[]))+list(pg.get('geometry',[]))
@@ -114,6 +114,9 @@ def summary(plan,pages,audit,folder):
                 if check.get('alerts'): issues.append({'id':check['id'],'alerts':check['alerts']})
         if render['state']!='exported' or render.get('missing_text_candidates'):
             issues.append('Check PDF against slide')
+        for label,values in render.get('legibility',{}).items():
+            if label!='checked' and values:
+                issues.append(dict(review=label,count=len(values) if isinstance(values,list) else values))
         rejected=[e for e in audit.get('rejected',[]) if e['page']==i]
         proof=dict(page=i,role=pg['role'],claim=pg['claim'],source_refs=refs,
                    talk={'start_s':offset,'end_s':offset+pg['seconds'],'notes_present':bool(pg.get('notes','').strip())},
@@ -128,6 +131,7 @@ def summary(plan,pages,audit,folder):
             proof['placements']=[{k:b[k] for k in ('from','slot','box','abs_pt','caption','reason') if k in b}
                                  for b in req['blocks']]
         if 'edits' in pg:
+            if 'original_page' in pg:proof['source_pages']=[pg['original_page']]
             proof['changes']=[{k:r[k] for k in ('id','op','why')} for r in pg['edits']]
             proof['rejected']=rejected
             proof['changed_xml']=i in audit['fidelity']['changed_slides']

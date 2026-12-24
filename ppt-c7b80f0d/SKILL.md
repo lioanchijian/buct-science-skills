@@ -43,13 +43,17 @@ python -B "$S/deck.py" build plan.json v1
 
 ## 按实际契约整理初稿
 
-除 case.json，查阅材料清单与 slide-workorder.json，辨认真实目标模板和起始稿，核实工作模式、页数与证据保全规则。执行 `python -B "$S/stage.py" /input/case.json v1 /app/output` 会校验案例与版本摘要，生成 presentation.pptx、成功导出时的 presentation.pdf 和页图、映射与 result.json 初稿。在构建时的工作目录内运行，目标为空目录。复查源文件、模板、起始稿和图片摘要后，保留计划中引用的 figure- 图片。重跑时另建目录，保留上一版与审阅记录，只交本版已核对的文件。对照具体契约补齐新增字段、嵌套类型、路径、变更与偏差结论，不能以 null 或 partial 草稿冒充最终成品。仅当实物与证据均通过才按契约更新最终状态。
+除 case.json，查阅材料清单与 slide-workorder.json，辨认真实目标模板和起始稿，核实工作模式、页数与证据保全规则。执行 `python -B "$S/stage.py" /input/case.json v1 /app/work/handoff` 会校验案例与版本摘要，生成 presentation.pptx、成功导出时的 presentation.pdf 和页图、映射与 result.json 初稿。在构建时的工作目录内运行，目标为空目录。复查源文件、模板、起始稿和图片摘要后，保留计划中引用的 figure- 图片。重跑时另建目录，保留上一版与审阅记录，只交本版已核对的文件。对照具体契约补齐新增字段、嵌套类型、路径、变更与偏差结论，不能以 null 或 partial 草稿冒充最终成品。仅当实物与证据均通过才按契约更新最终状态。
+
+## 从原图到导出页
+
+`paper` 给出的 `rect`、图框和文字框都沿用未旋转的 PDF 坐标。直接传给 `crop` 和 `sources[].rect`，不要再旋转一次。检查导出前后图号、图例和单位。导出后查 `preview.pages[].legibility`，优先看越界、低对比度与复杂背景的文字框。处理办法见[使用说明](README.md)。
 
 ## 导出、复核与交付
 
 先按页查看 audit.json 的 slide_review。用 source_refs 与原材料复核论断，按 talk 的起止秒数顺序试讲。对照 template 中母版、版式、槽位与实际位置，核对 render 的 PDF 实测字体、颜色和漏字候选。遇到图只占槽位很小一部分，先在投影尺寸看图内字，再决定是否换用更合适的版式。逐项写明修改、保留理由和残余问题。缺少导出件时保留真实状态。契约封闭时只交允许的键，另查 audit.json 的 draft_review，避免漏掉待核项目。
 
-1. 运行build时使用全新版本目录。保存各轮 plan 和改动原因。尽早将可用稿和初步 result.json 放到 /app/output，继续在工作区改版。结果中明示当前未完成项，定稿只保留与最新版对应的预览和映射，旧稿留在 work。
+1. 运行build时使用全新版本目录。保存各轮 plan 和改动原因。在工作区保存初稿，定稿时按清单收集附件。结果中明示当前未完成项，定稿只保留与最新版对应的预览和映射，旧稿留在 work。
 2. 对比 pages.json 的几何、槽位、讲稿与 sources，核查 audit.json 的 flags 和 preview。逐页打开实际 PNG，对照原页或原图，检查裁切、遮挡、缺字、上下标、图例、长行、留白、页脚与对齐。对照 extract 的字体与字号、页数、图像数、文字缺失候选。小于要求先删冗词、换布局或在限额内拆页，不用缩成小字掩盖问题。修复后重新导出，逐页记录页码、偏差、动作、复核状态与残余风险。没有视觉工具时明确区分文本比对与目视检查。不要凭程序通过宣称放映或跨软件一致。
 3. 逐字段照抄 case.json 中 output_contract 的**键名与层级**，填实际内容，保留原 case_id。契约带路径或文件名时遵守并同步修正引用。补齐主结果、来源、状态、不确定性、版本和变更；契约严格时将扩展审计单独存放。检查 JSON 可解析、引用文件在输出目录、页数时长与图号一一一致。缺材料、无法判断、执行失败分别标明影响页及补救。没有对照时不报告增益。
 
@@ -57,6 +61,8 @@ python -B "$S/deck.py" build plan.json v1
 
 把定稿内容写入 /app/work/final.json（原 case_id 与全部原 output_contract 字段），按实际附件清单运行：
 
-    python -B "$S/deliver.py" /input/case.json /app/work/final.json /app/output presentation.pptx presentation.pdf pages.json
+    python -B "$S/deliver.py" /input/case.json /app/work/final.json /app/output presentation.pptx presentation.pdf pages.json --from /app/work/handoff
+
+只列实际要求的附件，工具会核对 allowed_files 与 required_files 并生成 result.json。交付目录须为空或尚未创建，初稿、旧预览和内部日志留在工作区。
 
 脚本核对必填键、嵌套字段、类型与文件可读性后写出 result.json。它不替代逐页视觉检查和科学复核；其余附件按契约增减。

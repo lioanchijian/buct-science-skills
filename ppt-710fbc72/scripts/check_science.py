@@ -1,4 +1,11 @@
 """Exercise real template changes, then read the saved shapes and chart point independently."""
+import sys
+if __name__=='__main__':
+    sys.dont_write_bytecode=True
+    if any(x in ('--help','-h') for x in sys.argv[1:]):
+        print('Usage: python -B check_science.py')
+        print(__doc__ or 'Run the local regression checks.')
+        raise SystemExit(0)
 from demo import fixture
 from migrate import *
 from pptx.dml.color import RGBColor
@@ -78,5 +85,57 @@ def sample(d):
     else:raise AssertionError('Complex point style silently discarded')
     print('PASS title, body, table notation, chart category and RGB readback and two negatives')
 
+def grouped(d):
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    src=Presentation()
+    slide=src.slides.add_slide(src.slide_layouts[5])
+    slide.shapes.title.text='Changes'
+    group=slide.shapes.add_group_shape()
+    sub=group.shapes.add_group_shape()
+    sub.shapes.add_textbox(Pt(26),Pt(104),Pt(247),Pt(75)).text='Paired changes in mg'
+    data=CategoryChartData()
+    data.categories=['First','Second']
+    data.add_series('Difference',[-2.,5.])
+    chart=group.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED,Pt(310),Pt(120),Pt(350),Pt(210),data).chart
+    chart.value_axis.has_title=True
+    chart.value_axis.axis_title.text_frame.text='mg'
+    chart.series[0].invert_if_negative=False
+    start=d/'group.pptx'
+    src.save(start)
+    target=d/'target.pptx'
+    suggest(start,target,d/'group-scan.json')
+    old=read(d/'group-scan.json')['source'][0]
+    outer=old['objects'][1]
+    text=outer['group'][0]['group'][0]
+    graph=outer['group'][1]
+    assert text['type']=='text' and graph['type']=='chart'
+    plan=dict(case_id='members',count=1,budget_s=60,start=str(start),template=str(target),
+              changes=['Map group to two slots'],audience='Lab',start_sha256=digest(start),target_sha256=digest(target),
+              pages=[dict(old_pages=[1],layout=3,role='Results',seconds=30,notes='Negative means a decrease.',
+                          title_from=old['title_from'],claim='One negative difference',
+                          sources=[dict(file=str(start),loc='slide 1',supports='difference')],
+                          blocks=[{'slot':1,'from':text['ref']},{'slot':2,'from':graph['ref']}])])
+    f=d/'group-plan.json'
+    write(f,plan)
+    migrate(f,d/'group-ok',True)
+    moved=Presentation(d/'group-ok/talk.pptx').slides[0]
+    assert moved.placeholders[1].text=='Paired changes in mg'
+    saved=moved.placeholders[2].chart.series[0]
+    assert list(saved.values)==[-2.,5.] and saved.invert_if_negative is False
+    log=read(d/'group-ok/migration.json')
+    assert not log['unmapped_objects'] and text['ref'] in log['group_members'][outer['ref']]
+    write(f,dict(plan,omit={outer['ref']:'overlaps child'}))
+    try:migrate(f,d/'group-invalid',True)
+    except ValueError as e:assert 'whole group' in str(e)
+    else:raise AssertionError('Group and member double counted')
+    plan['pages'][0]['blocks'].pop()
+    write(f,plan)
+    migrate(f,d/'missing-child',True)
+    assert read(d/'missing-child/migration.json')['unmapped_objects']==[graph['ref']]
+    print('PASS nested member paths, native negative chart, duplicate and missing group members')
+
 if __name__=='__main__':
-    with tempfile.TemporaryDirectory() as work:sample(Path(work))
+    with tempfile.TemporaryDirectory() as work:
+        sample(Path(work))
+        grouped(Path(work))

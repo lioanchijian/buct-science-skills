@@ -51,6 +51,11 @@ def contrast(z,level):
         lines.append(f"- 前组减后组相差 {fmt(point*100)} 个百分点，Newcombe {level} 区间为 "
                      f"{fmt([x*100 for x in z['ci']])} 个百分点。Fisher 检验以固定边际条件下的比值比为 1 作为零假设。")
         lines.append("- 分组比例按独立样本估计，未作连续性校正。")
+    if 'n_pairs' in z:
+        lines.append(f"- 有效配对 {z['n_pairs']} 对，差值取 {order[0]} 减 {order[1]}。")
+    if 'dz' in z:
+        b=z['dz_bootstrap']
+        lines.append(f"- Cohen’s dz 为 {fmt(z['dz'])}，按差值均值除以差值样本标准差计算。按配对重采样的 {level} 百分位区间为 {fmt(b['ci'])}，有效 {b['valid']}/{b['draws']} 次。")
     if 'hedges_g' in z:
         lines.append(f"- Hedges g 为 {fmt(z['hedges_g'])}，重采样区间 {fmt(z['g_bootstrap']['ci'])}。")
     if effect=='adjusted_slope':
@@ -118,6 +123,8 @@ def write_report(folder):
             lines.append(f"- {d['group']} 的事件 {j['event']} 为 {d['events']}/{d['n']}，非事件 {d['non_events']}，"
                          f"结局缺失或无效 {d['missing']}。比例 {fmt(d['rate'])}，Wilson {level} 区间 {fmt(d['ci'])}。")
         if j.get("error"): lines.append("此项推断已暂停。"+j['error'])
+        if j.get('unavailable'):
+            lines.append("有效值或配对差值缺少变异。保留描述结果，统计量、自由度、p 值和推断区间留空。请核实量表精度、样本量和分组依据。")
         if j.get("result"):
             z=j["result"]
             lines+=contrast(z,level)

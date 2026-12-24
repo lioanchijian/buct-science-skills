@@ -1,5 +1,8 @@
 """Prepare a partial structured handoff, preserving the custom contract for Agent review."""
-import json, sys, shutil, hashlib
+import sys
+if __name__=='__main__':
+    sys.dont_write_bytecode=True
+import json, shutil, hashlib
 from pathlib import Path
 from deliver import required_fields
 from slide_review import summary, project
@@ -201,6 +204,10 @@ def stage(case,version,dest):
     return data
 
 if __name__=='__main__':
-    if len(sys.argv)!=4:
-        raise SystemExit('stage.py CASE.json VERSION_FOLDER OUTPUT_FOLDER')
-    stage(*map(Path,sys.argv[1:]))
+    import argparse
+    parser=argparse.ArgumentParser(description='Verify a version and stage the presentation for review.')
+    parser.add_argument('case',type=Path)
+    parser.add_argument('version',type=Path)
+    parser.add_argument('handoff',type=Path)
+    args=parser.parse_args()
+    stage(args.case,args.version,args.handoff)

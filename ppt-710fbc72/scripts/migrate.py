@@ -1,4 +1,7 @@
 """Translate a provenance plan from an existing deck onto target master/layout slots."""
+import sys
+if __name__=='__main__':
+    sys.dont_write_bytecode=True
 from deck import *
 import notation
 from collections import defaultdict
@@ -8,10 +11,24 @@ import math
 def key(page,obj):
     return f'{page}.{obj.shape_id}'
 
+def paths(shapes,prefix):
+    for shape in shapes:
+        ref=prefix+'.'+str(shape.shape_id)
+        yield ref,shape
+        if hasattr(shape,'shapes'):
+            yield from paths(shape.shapes,ref)
+
+
 def lookup(p):
-    return {key(i,s):s for i,sl in enumerate(p.slides,1) for s in sl.shapes}
+    objects={}
+    for i,sl in enumerate(p.slides,1):
+        for ref,s in paths(sl.shapes,str(i)):
+            if ref in objects:raise ValueError('Ambiguous source path '+ref)
+            objects[ref]=s
+    return objects
 
 def label(s):
+    if hasattr(s,'shapes'):return 'group'
     if s.has_chart:
         return 'chart'
     if s.has_table:
@@ -48,18 +65,25 @@ def suggest(start,template,out,case=None):
         writable=[s for s in l.placeholders if s.placeholder_format.type not in
                   (PH.DATE,PH.FOOTER,PH.SLIDE_NUMBER,PH.TITLE,PH.CENTER_TITLE)]
         boxes=[s for s in writable if None not in box(s)]
-        choices.append(dict(layout=i,name=l.name,master=str(l.slide_master.part.partname),
+        has_title=any(s.placeholder_format.type in (PH.TITLE,PH.CENTER_TITLE) for s in l.placeholders)
+        choices.append(dict(layout=i,name=l.name,master=str(l.slide_master.part.partname),title_slot=has_title,
                             slots={s.placeholder_format.idx:box(s) for s in boxes}))
     forced=layout_map(requested(case),len(before.slides),len(choices))
     rows=[]
     for i,sl in enumerate(before.slides,1):
         title=sl.shapes.title
-        items=[dict(ref=key(i,s),type=label(s),**inventory(s)) for s in sl.shapes]
-        content=[s for s in sl.shapes if (title is None or title.shape_id!=s.shape_id)
-                 and label(s)!='other']
+        def mark(obj,item,ref):
+            item.update(ref=ref,type=label(obj))
+            for child,sub in zip(getattr(obj,'shapes',()),item.get('group',[])):
+                mark(child,sub,ref+'.'+str(child.shape_id))
+            return item
+        items=[mark(s,inventory(s),key(i,s)) for s in sl.shapes]
+        content=[s for ref,s in paths(sl.shapes,str(i)) if (title is None or key(i,title)!=ref)
+                 and label(s) not in ('group','other')]
         def rank(l):
             slots=sorted((w*h for x,y,w,h in l['slots'].values()),reverse=True)
-            return (len(slots)<len(content),abs(len(slots)-len(content)),-sum(slots))
+            return (bool(title is not None and not l['title_slot']),len(slots)<len(content),
+                    abs(len(slots)-len(content)),-sum(slots))
         options=[choices[forced[i]]] if i in forced else sorted(choices,key=rank)[:3]
         rows.append(dict(old_page=i,title_from=key(i,title) if title is not None else None,
                          objects=items,notes=notes(sl),contract_layout=forced.get(i),candidates=options))
@@ -138,7 +162,7 @@ def recover(obj,b,assets,ref):
     elif mode=='chart':
         b['chart']=native_chart(obj)
     else:
-        raise ValueError('Complex/grouped object '+ref+' needs manual mapping')
+        raise ValueError('Use the individual member paths in scan or explain a verified replacement for '+ref)
 
 def styles(path):
     groups={}
@@ -310,11 +334,18 @@ def migrate(planfile,out,skip=False,case=None):
                 recover(obj,b,assets,ref)
     omitted=plan.get('omit',{})
     unknown=set(omitted)-set(src)
-    if unknown or any(not r for r in omitted.values()) or set(omitted)&set(usage):
+    if unknown or any(not isinstance(r,str) or not r.strip() for r in omitted.values()) or set(omitted)&set(usage):
         raise ValueError('Invalid omission list')
-    missing=sorted(set(src)-set(usage)-set(omitted))
+    assigned=set(usage)|set(omitted)
+    def ancestors(ref):
+        parts=ref.split('.')
+        return {'.'.join(parts[:k]) for k in range(2,len(parts))}
+    if any(assigned & ancestors(ref) for ref in assigned):
+        raise ValueError('Assign or omit either the whole group or its individual members')
+    grouped={k:sorted(ref for ref in src if k in ancestors(ref)) for k,v in src.items() if label(v)=='group'}
+    missing=sorted(ref for ref in src if not grouped.get(ref) and ref not in assigned and not ancestors(ref)&assigned)
     unmapped=sorted(set(range(1,len(before.slides)+1))-seen)
-    write(out/'migration.json',dict(original=read(planfile),used=usage,unmapped_objects=missing,
+    write(out/'migration.json',dict(original=read(planfile),used=usage,group_members=grouped,unmapped_objects=missing,
                                     unassigned_pages=unmapped))
     write(out/'resolved.json',plan)
     meta=build(out/'resolved.json',out,skip)

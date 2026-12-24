@@ -1,4 +1,7 @@
 """Apply guarded local edits to an existing presentation. See references/edit.md."""
+import sys
+if __name__=='__main__':
+    sys.dont_write_bytecode=True
 from deck import *
 from difflib import unified_diff
 from io import BytesIO
@@ -286,6 +289,39 @@ def fidelity(before,after,touched,page_slide,page_notes):
                 untouched_pages_byte_identical=sorted(set(page_slide)-set(touched)-changed_pages),
                 only_touched_changed=changed_pages<=set(touched) and not unknown)
 
+def reorder_archive(path,order,index):
+    """Change only the order of the presentation's slide references, then reopen and compare."""
+    part='ppt/presentation.xml'
+    before=parts(path)
+    tmp=path.with_suffix('.reordered.pptx')
+    with zipfile.ZipFile(path) as src:
+        root=ET.fromstring(src.read(part))
+        if any(ET.QName(e).localname in ('sectionLst','custShowLst') for e in root.iter() if isinstance(e.tag,str)):
+            raise ValueError('Review sections and custom slide shows before reordering')
+        seq=root.find(qn('p:sldIdLst'))
+        refs=list(seq)
+        if len(refs)!=len(order) or any(x.tag!=qn('p:sldId') for x in refs):
+            raise ValueError('Slide reference inventory differs')
+        ids=[int(refs[n-1].get('id')) for n in order]
+        if len(set(ids))!=len(ids):raise ValueError('Duplicate slide IDs')
+        seq[:]=[refs[n-1] for n in order]
+        with zipfile.ZipFile(tmp,'x') as out:
+            for item in src.infolist():
+                content=(ET.tostring(root,encoding='UTF-8',xml_declaration=True,standalone=True)
+                         if item.filename==part else src.read(item.filename))
+                out.writestr(item,content)
+    after=parts(tmp)
+    if set(before)!=set(after) or any(after[k]!=v for k,v in before.items() if k!=part):
+        raise ValueError('Reordering changed a slide or a relationship')
+    result=Presentation(tmp)
+    for old,slide,expected_id in zip(order,result.slides,ids):
+        expected=index[old-1]
+        if slide.slide_id!=expected_id or any(expected[k]!=v for k,v in describe(slide).items()):
+            raise ValueError('Slide identity, notes or objects moved incorrectly')
+    tmp.replace(path)
+    return result,ids
+
+
 def revise(planfile,output,skip=False):
     start=time.monotonic()
     plan=read(planfile)
@@ -293,12 +329,28 @@ def revise(planfile,output,skip=False):
     if digest(src)!=plan['sha256']:
         raise ValueError('Wrong source revision')
     p=Presentation(src)
+    original=list(range(1,len(p.slides)+1))
+    order=plan.get('page_order',original)
+    if not (isinstance(order,list) and all(type(n) is int for n in order) and sorted(order)==original):
+        raise ValueError('page_order must be a permutation of all original pages, numbered from 1')
+    if order!=original and not str(plan.get('reorder_reason') or '').strip():
+        raise ValueError('Record the authorized reason for the new page order')
     entries=plan['pages']
     if plan.get('sparse') is True:
         by_page={q['page']:q for q in entries}
         if not entries or len(entries)!=len(by_page) or any(type(i)!=int or not 1<=i<=len(p.slides) for i in by_page):
             raise ValueError('Supply distinct original page numbers for sparse revision')
         original_count=len(p.slides)
+        if 'reviewed_pages' in plan:
+            reviewed=plan['reviewed_pages']
+            if (not isinstance(reviewed,list) or not reviewed or any(type(i)!=int or i not in by_page for i in reviewed)
+                    or len(set(reviewed))!=len(reviewed)):
+                raise ValueError('Invalid sparse review inventory')
+            for page in set(by_page)-set(reviewed):
+                row=by_page[page]
+                if row.get('role')!='unchanged' or row.get('ops') or row.get('notes') or row.get('seconds')!=0:
+                    raise ValueError('Unreviewed page has new edits or timing')
+                del by_page[page]
         entries=plan['pages']=[by_page.get(i,dict(page=i,role='unchanged',claim='',seconds=0,
             sources=[dict(file=str(src),loc='slide '+str(i),supports='Unchanged original page only')],
             uncertainty=['Unedited page. Timing and scientific interpretation not assessed.']))
@@ -352,7 +404,6 @@ def revise(planfile,output,skip=False):
                           issues=issues,sources=refs,edits=log,uncertainty=pg.get('uncertainty',[])))
     p.save(f)
     changes=compare(src,f)
-    write(out/'diff.json',changes)
     restored=Presentation(f)
     page_slide={};page_notes={}
     for item,sl in zip(index,restored.slides):
@@ -367,7 +418,6 @@ def revise(planfile,output,skip=False):
     number_summary=attach_numbers(index)
     number_summary['possible_old_values']=check_old_values(src,index,expected)
     number_summary['check_context']=sum(n['state']=='check_context' for pg in index for n in pg['number_review'])
-    write(out/'pages.json',index)
     write(out/'plan.json',plan)
     unexpected=[c['page'] for c in changes if c['changed'] and c['page'] not in expected]
     flags=[]
@@ -379,6 +429,31 @@ def revise(planfile,output,skip=False):
         flags.append('Unexpected page changes')
     if any(not c['changed'] and c['page'] in expected for c in changes):
         flags.append('Intended edit did not change the audited page')
+    mapping=[]
+    if order!=original:
+        restored,ids=reorder_archive(f,order,index)
+        position={old:i for i,old in enumerate(order,1)}
+        def remap(obj):
+            obj['original_page']=obj['page']
+            obj['page']=position[obj['original_page']]
+        for old in order:
+            item=index[old-1]
+            remap(item)
+            remap(changes[old-1])
+            for warning in item.get('possible_old_values',[]):
+                for record in warning['removed_from']:
+                    if 'original_page' not in record:remap(record)
+            mapping.append(dict(page=position[old],original_page=old,slide_id=ids[position[old]-1]))
+        for problem in rejected:remap(problem)
+        index=[index[old-1] for old in order]
+        changes=[changes[old-1] for old in order]
+        expected={position[i] for i in expected}
+        unexpected=sorted(position[i] for i in unexpected)
+        page_slide={position[k]:v for k,v in page_slide.items()}
+        page_notes={position[k]:v for k,v in page_notes.items()}
+        flags.append('Review literal page numbers, outline, cross-references and transition order.')
+    write(out/'pages.json',index)
+    write(out/'diff.json',changes)
     fid=fidelity(src,f,expected,page_slide,{k:v for k,v in page_notes.items() if v})
     original_styles=protected(src)
     final_styles=protected(f)
@@ -398,7 +473,7 @@ def revise(planfile,output,skip=False):
                   artifact='talk.pptx',page_map='pages.json',diff='diff.json',changes=plan['changes'],
                   evidence_sha256={k:digest(out/k) for k in ('plan.json','pages.json','diff.json')},
                   touched_pages=sorted(expected),unexpected_pages=unexpected,flags=flags,preview=proof,
-                  rejected=rejected,fidelity=fid,number_review=number_summary,
+                  rejected=rejected,fidelity=fid,number_review=number_summary,page_order_map=mapping,
                   pptx=pptx.__version__,elapsed_s=round(time.monotonic()-start,2))
     write(out/'audit.json',manifest)
     print('Touched',sorted(expected),'rejected',len(rejected),'unexpected',unexpected,'flags',flags,'render',proof['state'])

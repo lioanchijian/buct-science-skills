@@ -180,6 +180,8 @@ def describe_chart(c):
     d=dict(kind=str(c.chart_type), blanks=blank_mode(c), point_colors=point_colors(c),title=c.chart_title.text_frame.text if c.has_title else None,
            legend=c.has_legend,
            series=[dict(name=s.name,values=list(s.values),number_format=series_format(s)) for s in c.series])
+    if c.chart_type in (XL_CHART_TYPE.COLUMN_CLUSTERED,XL_CHART_TYPE.BAR_CLUSTERED):
+        d['invert_negative']=[dict(series=s.name,invert=s.invert_if_negative) for s in c.series]
     if c.chart_type in (XL_CHART_TYPE.LINE,XL_CHART_TYPE.LINE_MARKERS):
         d["plot_markers"]=read_flag(c.plots[0]._element.find(qn("c:marker")),None)
         d["line_display"]=line_specs(c)
@@ -235,6 +237,13 @@ def data_for(spec,previous=()):
 
 def apply_format(chart,spec):
     set_display(chart,spec)
+    if 'invert_negative' in spec:
+        items=spec['invert_negative']
+        if (chart.chart_type not in (XL_CHART_TYPE.COLUMN_CLUSTERED,XL_CHART_TYPE.BAR_CLUSTERED) or
+            [e['series'] for e in items]!=[s.name for s in chart.series] or
+            any(type(e['invert']) is not bool for e in items)):
+            raise ValueError('Check series order and negative-value settings')
+        for series,e in zip(chart.series,items):series.invert_if_negative=e['invert']
     if spec.get('point_colors'):apply_points(chart,spec)
     if "data_labels" in spec:
         set_labels(chart.plots[0],spec["data_labels"])
@@ -287,6 +296,8 @@ def apply_format(chart,spec):
 
 def compare_native(spec,actual):
     """Identify any semantic change in the chart after saving and reopening."""
+    if 'invert_negative' in spec and spec['invert_negative']!=actual.get('invert_negative'):
+        raise ValueError('Negative-value inversion changed')
     if spec.get('point_colors',[])!=actual.get('point_colors',[]):
         raise ValueError('Chart point colors changed')
     if "kind" in spec:

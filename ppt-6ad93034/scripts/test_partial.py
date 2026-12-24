@@ -1,4 +1,11 @@
 """Synthetic partial-rejection, notes guard and package fidelity tests."""
+import sys
+if __name__=='__main__':
+    sys.dont_write_bytecode=True
+    if any(x in ('--help','-h') for x in sys.argv[1:]):
+        print('Usage: python -B test_partial.py [NEW_FOLDER]')
+        print(__doc__ or 'Run the local regression checks.')
+        raise SystemExit(0)
 from demo import fixture
 from edit import *
 

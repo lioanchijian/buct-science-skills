@@ -236,9 +236,11 @@ def crosscheck(parts,y,descriptive):
         c.execute("CREATE TABLE used (rec INTEGER PRIMARY KEY, idx INTEGER, val REAL)")
         c.executemany("INSERT INTO used VALUES(?,?,?)",
                       [(row['_record'],i,row[y]) for i,p in enumerate(parts) for row in p])
-        query="""WITH means AS (SELECT idx, AVG(val) AS m FROM used GROUP BY idx)
-SELECT idx, COUNT(*), m, SUM((val-m)*(val-m))/NULLIF(COUNT(*)-1,0)
-FROM used JOIN means USING(idx) GROUP BY idx ORDER BY idx"""
+        query="""WITH origins AS (SELECT idx, MIN(val) AS zero FROM used GROUP BY idx),
+shifted AS (SELECT idx, zero, val-zero AS x FROM used JOIN origins USING(idx)),
+means AS (SELECT idx, AVG(x) AS m FROM shifted GROUP BY idx)
+SELECT idx, COUNT(*), zero+m, SUM((x-m)*(x-m))/NULLIF(COUNT(*)-1,0)
+FROM shifted JOIN means USING(idx) GROUP BY idx ORDER BY idx"""
         data=c.execute(query).fetchall()
         need(len(data)==len(parts),'SQL cross-check: group count')
         for i,n,mean,var in data:
@@ -338,10 +340,11 @@ def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
     r['flags']=[]
     for v,p,k in zip(arrays,[parts[0],parts[0]] if x else parts,[x,y] if x else [y]*len(parts)):
         if not len(v):continue
-        q1,q3=np.percentile(v,[25,75])
+        origin=float(v[0])
+        q1,q3=np.percentile(v-origin,[25,75])
         lo,hi=q1-1.5*(q3-q1),q3+1.5*(q3-q1)
-        flags=[rr['_record'] for rr in p if rr[k]<lo or rr[k]>hi]
-        r['flags'].append(dict(field=k,fences=[lo,hi],records=flags,action='retained'))
+        flags=[rr['_record'] for rr in p if rr[k]-origin<lo or rr[k]-origin>hi]
+        r['flags'].append(dict(field=k,fences=[lo+origin,hi+origin],records=flags,action='retained'))
     need(all(len(v)>0 for v in arrays),'empty analysis group')
     r['sql_check']=crosscheck(parts,y,r['descriptive'])
     try:
@@ -358,9 +361,25 @@ def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
             need(j['test'] in modes,'paired design requires paired, paired_rank or paired_auto')
             return paired(*v,a,b,rng,modes[j['test']])
         return groups(v,levels,j['test'],a,b,rng,cfg.get('correction','holm'))
+    if (pid and j['test'] in ('paired','paired_auto','paired_rank') and np.ptp(arrays[0]-arrays[1])==0):
+        reason='No variation in paired differences'
+    elif x and j['test'] in ('pearson','spearman') and any(np.ptp(v)==0 for v in arrays):
+        reason='Correlation undefined for a constant variable'
+    elif g and not pid and j['test'] in ('welch','pooled','rank','auto') and any(np.ptp(v)==0 for v in arrays):
+        reason='Constant group. Review precision and design before inference'
+    else:reason=None
+    if reason:
+        r['unavailable']=dict(reason=reason,test=j['test'],stat=None,p=None,df=None,ci=None,
+                              zero_variance=[i for i,v in enumerate(arrays) if len(v)>1 and np.ptp(v)==0])
+        raise ValueError(reason)
     r['result']=infer(arrays,b)
+    if pid:
+        r['result'].update(order=levels,n_pairs=len(arrays[0]))
     if any(i['records'] for i in r['flags']):
-        masks=[(v>=f['fences'][0])&(v<=f['fences'][1]) for v,f in zip(arrays,r['flags'])]
+        masks=[]
+        for part,f in zip([parts[0],parts[0]] if x else parts,r['flags']):
+            excluded=set(f['records'])
+            masks.append(np.asarray([rr['_record'] not in excluded for rr in part]))
         if pid or x:masks=[masks[0]&masks[1]]*2
         vs=[v[m] for v,m in zip(arrays,masks)]
         r['sensitivity_n']=list(map(len,vs))
@@ -370,7 +389,7 @@ def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
 def run(plan,out):
     out.mkdir(parents=True,exist_ok=False)
     r=dict(status='partial',alerts=[],jobs=[],python=platform.python_version(),numpy=np.__version__,
-           scipy=scipy.__version__,sqlite=sqlite3.sqlite_version,implementation='1.6.0')
+           scipy=scipy.__version__,sqlite=sqlite3.sqlite_version,implementation='1.7.0')
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('default')
         try:

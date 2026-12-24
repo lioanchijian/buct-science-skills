@@ -1,5 +1,5 @@
 """Review one analysis against its original plan and inputs, without running archived scripts."""
-import argparse,csv,json,tempfile
+import argparse,csv,json,tempfile,statistics,math
 from pathlib import Path
 import numpy as np
 from scipy import stats
@@ -15,7 +15,7 @@ def load(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
 
 
-def check_model(job,rows,fields):
+def check_model(job,rows,fields,alpha=.05):
     """Use independent SciPy tests and a direct HC3 sandwich calculation."""
     model=job.get('result')
     if not model:return None
@@ -27,15 +27,57 @@ def check_model(job,rows,fields):
         require(np.isclose(actual,reference,rtol=1e-7,atol=1e-11),'numerical disagreement at job '+str(job['index']))
     for array,d in zip(samples,job['descriptive']):
         require(len(array)==d['n'],'group size')
-        close(np.mean(array),d['mean'])
+        close(statistics.mean(array),d['mean'])
+        if len(array)>1:close(statistics.stdev(array),d['sd'])
     kind=model['test']
     if kind in ('welch t','pooled t'):
         a,b=samples
-        close(model['estimate'],np.mean(a)-np.mean(b))
         offset=a[0]
+        close(model['estimate'],np.mean(a-offset)-np.mean(b-offset))
         t,p=stats.ttest_ind(a-offset,b-offset,equal_var=kind=='pooled t')
         close(model['stat'],t)
         close(model['p'],p)
+    elif kind=='paired t':
+        a,b=samples
+        key=spec['pair']
+        require([r[key] for r in groups[0]]==[r[key] for r in groups[1]],'pair IDs')
+        require(model['order']==spec['order'] and model['n_pairs']==len(a),'pair direction or denominator')
+        d=a-b
+        n=len(d)
+        avg=statistics.mean(d)
+        se=statistics.stdev(d)/math.sqrt(n)
+        t=avg/se
+        close(model['estimate'],avg)
+        close(model['df'],n-1)
+        close(model['stat'],t)
+        close(model['p'],2*stats.t.sf(abs(t),n-1))
+        close(model['dz'],t/math.sqrt(n))
+        margin=stats.t.isf(alpha/2,n-1)*se
+        for v,w in zip(model['ci'],[avg-margin,avg+margin]):close(v,w)
+    elif kind in ('welch ANOVA F','pooled ANOVA F'):
+        parts=[v-samples[0][0] for v in samples]
+        k=len(parts)
+        if kind=='pooled ANOVA F':
+            f,p=stats.f_oneway(*parts)
+            df2=sum(map(len,parts))-k
+        else:
+            n=np.array(list(map(len,parts)))
+            w=n/np.array([statistics.variance(v) for v in parts])
+            means=[statistics.mean(v) for v in parts]
+            # Weighted scatter from pairwise differences, independent of the grand mean.
+            between=sum(w[i]*w[j]*(means[i]-means[j])**2 for i in range(k) for j in range(i))/sum(w)
+            df2=(k*k-1)/(3*sum((1-w/sum(w))**2/(n-1)))
+            f=between/(k-1)/(1+2*(k-2)/(3*df2))
+            p=stats.f.sf(f,k-1,df2)
+        close(model['stat'],f)
+        close(model['p'],p)
+        close(model['df'][0],k-1)
+        close(model['df'][1],df2)
+    elif kind.startswith('Spearman '):
+        x=np.array([float(r[spec['x']]) for r in groups[0]])
+        r=stats.pearsonr(stats.rankdata(x),stats.rankdata(samples[0]))[0]
+        close(model['estimate'],r)
+        return 'Spearman coefficient'
     elif kind=='Pearson':
         x=np.array([float(r[spec['x']]) for r in groups[0]])
         y=samples[0]
@@ -92,7 +134,7 @@ def verify(plan,folder):
             require(sha(path)==sha(folder/path.name),'influence diagnostics differ')
         with (out/'clean.csv').open(encoding='utf8',newline='') as f:
             rows={int(r['_record']):r for r in csv.DictReader(f)}
-        independent=[check_model(j,rows,actual['plan']['fields']) for j in actual['jobs'] if j.get('result')]
+        independent=[check_model(j,rows,actual['plan']['fields'],actual['alpha']) for j in actual['jobs'] if j.get('result')]
     return dict(status=actual['status'],jobs_replayed=len(actual['jobs']),
                 separate_formula_checks=[v for v in independent if v])
 

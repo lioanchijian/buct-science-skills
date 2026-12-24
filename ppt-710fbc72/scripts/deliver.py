@@ -1,4 +1,7 @@
 """Check a real case, the proposed result and the files named on the command line."""
+import sys
+if __name__=='__main__':
+    sys.dont_write_bytecode=True
 import json, math, os, re, sys, tempfile, zipfile
 import argparse,fnmatch,shutil
 from pathlib import Path, PureWindowsPath

@@ -179,6 +179,59 @@ def test():
     lo=association(x,y,a,b,rng,'pearson')
     assert lo['leave_one_out']['n_dropped']==6 and len(lo['leave_one_out']['estimate_range'])==2
     print('PASS Welch / pooled t and F, paired t and rank, Cliff, correlations, shift invariance, leave-one-out, Holm')
+def precision_checks():
+    from inference import describe
+    from verify_recompute import verify,check_model
+    from run import crosscheck
+    x=np.array([0.,0.,.125,.375,1.,.125,.25])
+    p,q=(describe(x+shift,.05) for shift in [0,1e15])
+    for k in ('sd','iqr','skew','excess_kurtosis'):
+        assert np.isclose(p[k],q[k]),k
+    assert np.isclose(p['shapiro']['W'],q['shapiro']['W'])
+    assert crosscheck([[dict(y=y,_record=i) for i,y in enumerate(x+1e15)]],'y',[q])['passed']
+    d=np.array([5.,3.,4.,2.,1.])
+    def paired_test(v):return paired(v,np.zeros_like(v),.05,500,np.random.default_rng(10))
+    a=paired_test(d)
+    b=paired_test(d[::-1])
+    assert np.isclose(a['dz'],3/np.sqrt(2.5)) and np.isclose(a['dz'],b['dz'])
+    assert np.isclose(paired_test(-d)['dz'],-a['dz'])
+    assert np.allclose(a['dz_bootstrap']['ci'],b['dz_bootstrap']['ci'])
+    resampled=np.random.default_rng(10).choice(np.sort(d),size=(500,5),replace=True)
+    kept=resampled[resampled.std(axis=1)>0]
+    ref=kept.mean(axis=1)/kept.std(axis=1,ddof=1)
+    assert np.allclose(a['dz_bootstrap']['ci'],np.quantile(ref,[.025,.975]))
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        p=root/'paired.json'
+        q=root/'audit'
+        with (root/'measure.csv').open('w',encoding='utf8',newline='') as f:
+            w=csv.writer(f)
+            w.writerow(['person','visit','y','fixed'])
+            for i in range(5):w.writerow([i,'B',10+i,3])
+            for i in reversed(range(5)):w.writerow([i,'A',10+i+d[i],3])
+            w.writerow([6,'B',12,3])
+        cfg=dict(case_id='paired-test',source=dict(path='measure.csv'),design='Paired visits',
+            evidence='Synthetic repeated measures',key=['person','visit'],duplicates='keep',
+            fields=dict(person=dict(type='text'),visit=dict(type='category',levels=['A','B']),
+                        y=dict(type='number',unit='mg'),fixed=dict(type='number',unit='mg')),
+            jobs=[dict(test='paired',pair='person',group='visit',order=['A','B'],y=k) for k in ['y','fixed']],
+            bootstrap=200,alpha=.1)
+        p.write_text(json.dumps(cfg),encoding='utf8')
+        report=run(p,q)
+        assert report['status']=='partial',report['alerts']
+        ok,blocked=report['jobs']
+        assert ok['unpaired']==[11] and ok['result']['n_pairs']==5 and ok['result']['family_size']==2
+        assert np.isclose(ok['result']['dz'],a['dz']) and blocked['unavailable']['p'] is None
+        assert verify(p,q)['separate_formula_checks']==['paired t']
+        with (q/'clean.csv').open(encoding='utf8',newline='') as f:
+            rows={int(row['_record']):row for row in csv.DictReader(f)}
+        ok['result']['dz']*=-1
+        try:check_model(ok,rows,cfg['fields'],.1)
+        except ValueError:pass
+        else:raise AssertionError('Sign error escaped independent check')
+    print('PASS stable spread, paired direction, bootstrap, missing visit, constant difference and independent replay')
+
 if __name__=="__main__":
     test()
     binary_cases()
+    precision_checks()

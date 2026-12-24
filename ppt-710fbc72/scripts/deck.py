@@ -1,5 +1,8 @@
 """Editable talk compiler, v1.0. Run with -B. See references/plan.md."""
-import argparse, collections.abc, hashlib, json, math, re, shutil, subprocess, sys, tempfile
+import sys
+if __name__=='__main__':
+    sys.dont_write_bytecode=True
+import argparse, collections.abc, hashlib, json, math, re, shutil, subprocess, tempfile
 import time, zipfile, unicodedata
 import os
 from pathlib import Path
@@ -77,12 +80,18 @@ def inspect(path, dest):
     write(dest,data)
     print(len(data['layouts']),'layouts,',len(p.slides),'pages ->',dest)
 
+def paper_box(pg):
+    # PDF text and image boxes are unrotated, whereas page.rect and raster clips are visual.
+    return pg.rect*pg.derotation_matrix
+
+
 def paper(path,dest):
     import fitz
     with fitz.open(path) as pdf:
         if pdf.needs_pass:
             raise ValueError('Encrypted PDF. Request authorized readable copy.')
-        write(dest,[dict(page=i+1,rect=list(pg.rect),text=pg.get_text(sort=True),
+        write(dest,[dict(page=i+1,rect=list(paper_box(pg)),rotation=pg.rotation,display_rect=list(pg.rect),
+            text=pg.get_text(sort=True),
             image_boxes=[list(m['bbox']) for m in pg.get_image_info()],
             captions=[list(b[:5]) for b in pg.get_text('blocks') if re.search(
                 r'(fig\.?|figure|table|图|表|式)\s*[A-Z]?\d',b[4],re.I)]) for i,pg in enumerate(pdf)])
@@ -95,9 +104,9 @@ def crop(path,page,rect,dest):
             raise ValueError('Bad PDF page')
         pg=pdf[page-1]
         clip=fitz.Rect(rect)
-        if clip.is_empty or not pg.rect.contains(clip):
+        if clip.is_empty or not paper_box(pg).contains(clip):
             raise ValueError('Crop outside page')
-        pg.get_pixmap(matrix=fitz.Matrix(3,3),clip=clip,alpha=False).save(str(dest))
+        pg.get_pixmap(matrix=fitz.Matrix(3,3),clip=clip*pg.rotation_matrix,alpha=False).save(str(dest))
 
 def reset(p):
     ids=p.slides._sldIdLst
@@ -211,6 +220,20 @@ def footers(sl,values,number,issues):
             t.text=str(number)
         else:
             fill(target.text_frame,str(number) if key=='number' else values[key])
+        if 'ink' in values:
+            # Limit the override to this slide's requested footer placeholders.
+            from pptx.dml.color import RGBColor
+            from pptx.text.text import Font
+            color=values['ink']
+            if not isinstance(color,str) or not re.fullmatch('#[0-9a-fA-F]{6}',color) or not str(values.get('ink_reason') or '').strip():
+                raise ValueError('Provide fields.ink as #RRGGBB and document fields.ink_reason')
+            for n in elem.iter():
+                if n.tag not in (qn('a:r'),qn('a:fld')):continue
+                props=n.find(qn('a:rPr'))
+                if props is None:
+                    props=OxmlElement('a:rPr')
+                    n.insert(0,props)
+                Font(props).color.rgb=RGBColor.from_string(color[1:].upper())
         requested.remove(key)
     for key in sorted(requested):
         issues.append('No usable layout placeholder: '+key)
@@ -285,7 +308,7 @@ def sources(page,issues):
                 location='page_in_bounds'
                 if 'rect' in src:
                     clip=fitz.Rect(src['rect'])
-                    if clip.is_empty or not pg.rect.contains(clip):
+                    if clip.is_empty or not paper_box(pg).contains(clip):
                         raise ValueError('Source rectangle outside page')
                     location='rectangle_in_bounds'
                 if src.get('quote'): raw=pg.get_text(clip=clip if 'rect' in src else None)
@@ -391,18 +414,76 @@ def render(src,folder,p):
         shutil.copyfile(export,path)
     return inspect_export(path,folder,p,version)
 
+
+
+
+def leaves(shapes):
+    for item in shapes:
+        if hasattr(item,'shapes'):
+            yield from leaves(item.shapes)
+        else:
+            yield item
+
+
+def light(rgb):
+    c=[v/255 for v in rgb]
+    x=[v/12.92 if v<=.04045 else ((v+.055)/1.055)**2.4 for v in c]
+    return .2126*x[0]+.7152*x[1]+.0722*x[2]
+
+
+def review_print(page,bitmap,spans):
+    """Contrast is a screening estimate. Never recolor scientific data automatically."""
+    import fitz
+    from collections import Counter
+    result=dict(checked=0,low_contrast=[],mixed_background=[],outside=[],unmeasured=0)
+    sx=bitmap.width/page.rect.width
+    sy=bitmap.height/page.rect.height
+    for s in spans:
+        text=s['text'].strip()
+        if not text:continue
+        rect=fitz.Rect(s['bbox'])*page.rotation_matrix
+        info=dict(text=text[:90],box_pt=[round(v,2) for v in rect],size_pt=round(s['size'],2))
+        if not (page.rect+(-.75,-.75,.75,.75)).contains(rect):
+            result['outside'].append(info)
+        rect=rect & page.rect
+        if rect.is_empty or not isinstance(s.get('color'),int):
+            result['unmeasured']+=1
+            continue
+        # Sample both the perimeter and interior. Avoid text-heavy areas dominating a single scanline.
+        samples=Counter()
+        for i in range(12):
+            for j in range(7):
+                x=int((rect.x0+(i+.5)*rect.width/12)*sx)
+                y=int((rect.y0+(j+.5)*rect.height/7)*sy)
+                samples[bitmap.pixel(min(x,bitmap.width-1),min(y,bitmap.height-1))[:3]]+=1
+        bg,n=samples.most_common(1)[0]
+        if n<.5*84 or s.get('alpha',255)!=255:
+            result['mixed_background'].append(info)
+            continue
+        fg=tuple((s['color']>>shift)&255 for shift in (16,8,0))
+        a,b=sorted([light(bg),light(fg)])
+        ratio=(b+.05)/(a+.05)
+        threshold=3 if s['size']>=18 or (s.get('flags',0)&16 and s['size']>=14) else 4.5
+        result['checked']+=1
+        if ratio<threshold:
+            result['low_contrast'].append(dict(info,ratio=round(ratio,3),threshold=threshold,
+                text_rgb='#%02X%02X%02X'%fg,estimated_background='#%02X%02X%02X'%bg))
+    return result
+
+
 def inspect_export(path,folder,p,version):
     import fitz
     audit=[]
     with fitz.open(path) as doc:
         for i,pg in enumerate(doc):
             name='page-%03d.png'%(i+1)
-            pg.get_pixmap(matrix=fitz.Matrix(1.75,1.75),alpha=False).save(str(folder/name))
+            bitmap=pg.get_pixmap(matrix=fitz.Matrix(1.75,1.75),colorspace=fitz.csRGB,alpha=False)
+            bitmap.save(str(folder/name))
             raw=norm(pg.get_text())
             spans=[s for b in pg.get_text('dict',flags=0)['blocks'] for l in b.get('lines',[]) for s in l['spans']]
             lost=[]
             if i<len(p.slides):
-                for ob in p.slides[i].shapes:
+                for ob in leaves(p.slides[i].shapes):
                     pieces=text_of(ob).replace(' | ','\n').splitlines()
                     if ob.has_chart:
                         desc=describe_chart(ob.chart)
@@ -411,7 +492,8 @@ def inspect_export(path,folder,p,version):
                     for piece in pieces:
                         if norm(piece) and norm(piece) not in raw:
                             lost.append([ob.shape_id,piece])
-            audit.append(dict(png=name,sha256=digest(folder/name),missing_text_candidates=lost,fonts=sorted({s['font'] for s in spans}),
+            audit.append(dict(png=name,sha256=digest(folder/name),missing_text_candidates=lost,
+                              legibility=review_print(pg,bitmap,spans),fonts=sorted({s['font'] for s in spans}),
                               ink_rgb=sorted({'#%06X'%s['color'] for s in spans if isinstance(s.get('color'),int)}),
                               min_pt=min((round(s['size'],1) for s in spans),default=None),
                               images=len(pg.get_image_info()),page_pt=list(pg.rect)))

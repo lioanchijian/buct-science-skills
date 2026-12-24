@@ -24,7 +24,7 @@ inspect 读取所有母版与原稿，paper 按页抽全文、图表标题候选
 
 ## 按工作单选择路径
 
-只修指定页时可在计划顶层设置 `"sparse":true`，按原始页号列出被审阅页。用 scan 的 `object_path` 核对组内位置，以本页唯一 id 编辑。检查 `possible_old_values` 中的讲稿残值，保留有意的前后对比并说明原因。未核查全稿时不报告总时长。见[局部编辑示例](README.md)。
+需要调整整稿页序时，用 `page_order` 列出全部原页号，写明 `reorder_reason`。编辑操作仍按原页定位，交付前查 `page_order_map`。只修指定页时可在计划顶层设置 `"sparse":true`，按原始页号列出被审阅页。用 scan 的 `object_path` 核对组内位置，以本页唯一 id 编辑。检查 `possible_old_values` 中的讲稿残值，保留有意的前后对比并说明原因。未核查全稿时不报告总时长。见[局部编辑示例](README.md)。
 
 1. **已有稿件先建基线。** 打开原稿并将修订要求分解到页码、对象、旧值、期望值、依据和原因，登记禁止改动的对象与板式。先查授权修订表与论文版本，冲突时保留双方出处、时间、适用范围，标明未决。局部内容更新用 [定点编辑接口](references/edit.md)，直接在原稿副本上编辑。读稿后再写 edit.json。
    
@@ -55,6 +55,10 @@ python -B "$S/edit.py" diff original.pptx v1/talk.pptx v1/diff.json
 ## 按实际契约整理初稿
 
 除 case.json，查阅材料清单与 slide-workorder.json，辨认真实目标模板和起始稿，核实工作模式、页数与证据保全规则。执行 `python -B "$S/stage.py" /input/case.json v1 /app/work/handoff` 会校验案例与版本摘要，生成 presentation.pptx、成功导出时的 presentation.pdf 和页图、映射与 result.json 初稿。在构建时的工作目录内运行，目标为空目录。复查源文件、模板、起始稿和图片摘要后，保留计划中引用的 figure- 图片。重跑时另建目录，保留上一版与审阅记录，只交本版已核对的文件。对照具体契约补齐新增字段、嵌套类型、路径、变更与偏差结论，不能以 null 或 partial 草稿冒充最终成品。仅当实物与证据均通过才按契约更新最终状态。
+
+## 从原图到导出页
+
+`paper` 给出的 `rect`、图框和文字框都沿用未旋转的 PDF 坐标。直接传给 `crop` 和 `sources[].rect`，不要再旋转一次。检查导出前后图号、图例和单位。导出后查 `preview.pages[].legibility`，优先看越界、低对比度与复杂背景的文字框。处理办法见[使用说明](README.md)。
 
 ## 导出、复核与交付
 

@@ -36,6 +36,8 @@ python -B "$S/migrate.py" apply migration-plan.json v1 --case /input/case.json
 
 无起始稿且确实允许从材料新建时，依照 [计划接口](references/plan.md) 用 `python -B "$S/deck.py" build plan.json v1`。缺少必需模板或原稿时，保存可核对的映射与计划，并报告缺失。
 
+组合对象在 `scan` 的 `group` 内逐层列出。要拆到不同槽位，逐项引用叶节点 `ref`，核对 `migration.json` 的 `group_members` 和 `unmapped_objects`。图表有负值时核查原生数据和反色设置。
+
 ## 适配准则
 
 1. 按原页登记标题、论断、图表编号、方法、证据角色、角标、讲稿与保留范围。标明原文件、物理页、面板、轴单位、条件、组别和统计口径。沿研究问题、方法、关键比较、限制与结论检查过渡，修改语言或密度须在授权范围内。图示、引文和本文实测区分标记，冲突处保留双方定位。每页备注给阅读顺序与追问依据，排练后复核总时长。
@@ -54,6 +56,10 @@ python -B "$S/migrate.py" apply migration-plan.json v1 --case /input/case.json
 ## 按实际契约整理初稿
 
 除 case.json，查阅材料清单与 slide-workorder.json，辨认真实目标模板和起始稿，核实工作模式、页数与证据保全规则。执行 `python -B "$S/stage.py" /input/case.json v1 /app/work/handoff` 会校验案例与版本摘要，生成 presentation.pptx、成功导出时的 presentation.pdf 和页图、映射与 result.json 初稿。在构建时的工作目录内运行，目标为空目录。复查源文件、模板、起始稿和图片摘要后，保留计划中引用的 figure- 图片。重跑时另建目录，保留上一版与审阅记录，只交本版已核对的文件。对照具体契约补齐新增字段、嵌套类型、路径、变更与偏差结论，不能以 null 或 partial 草稿冒充最终成品。仅当实物与证据均通过才按契约更新最终状态。
+
+## 从原图到导出页
+
+`paper` 给出的 `rect`、图框和文字框都沿用未旋转的 PDF 坐标。直接传给 `crop` 和 `sources[].rect`，不要再旋转一次。检查导出前后图号、图例和单位。导出后查 `preview.pages[].legibility`，优先看越界、低对比度与复杂背景的文字框。处理办法见[使用说明](README.md)。
 
 ## 导出、复核与交付
 

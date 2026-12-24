@@ -1,5 +1,8 @@
 """Prepare a partial structured handoff, preserving the custom contract for Agent review."""
-import json, sys, shutil, hashlib
+import sys
+if __name__=='__main__':
+    sys.dont_write_bytecode=True
+import json, shutil, hashlib
 from pathlib import Path
 from deliver import required_fields
 from slide_review import summary, project
@@ -100,7 +103,17 @@ def stage(case,version,dest):
         raise ValueError('Incomplete page inventory')
     if any(dest.iterdir()):
         raise ValueError('Use an empty staging folder to prevent stale outputs')
-    assets=verified_inputs(plan,pages,audit)
+    display=plan
+    mapping=audit.get('page_order_map')
+    if mapping:
+        order=plan.get('page_order')
+        if not (order==[p['original_page'] for p in mapping]==[p['original_page'] for p in pages]
+                and sorted(order)==list(range(1,len(pages)+1))):
+            raise ValueError('Slide order map mismatch')
+        display=dict(plan,pages=[plan['pages'][i-1] for i in order])
+        if plan.get('sparse'):
+            display['reviewed_pages']=[n for n,i in enumerate(order,1) if i in plan['reviewed_pages']]
+    assets=verified_inputs(display,pages,audit)
     preview=audit['preview']
     if preview.get('pdf'):
         if preview['pdf']!='talk.pdf' or not (version/'talk.pdf').is_file() or sha(version/'talk.pdf')!=preview.get('sha256'):
@@ -122,6 +135,7 @@ def stage(case,version,dest):
         if sha(dest/name)!=fingerprint: raise ValueError('Image changed during copy')
         audit['asset_sha256'][name]=fingerprint
     save(dest/'plan.json',plan)
+    plan=display
     audit['original_plan_sha256']=audit['evidence_sha256']['plan.json']
     audit['evidence_sha256']['plan.json']=sha(dest/'plan.json')
     audit['artifact']='presentation.pptx'
@@ -204,6 +218,10 @@ def stage(case,version,dest):
     return data
 
 if __name__=='__main__':
-    if len(sys.argv)!=4:
-        raise SystemExit('stage.py CASE.json VERSION_FOLDER OUTPUT_FOLDER')
-    stage(*map(Path,sys.argv[1:]))
+    import argparse
+    parser=argparse.ArgumentParser(description='Verify a version and stage the presentation for review.')
+    parser.add_argument('case',type=Path)
+    parser.add_argument('version',type=Path)
+    parser.add_argument('handoff',type=Path)
+    args=parser.parse_args()
+    stage(args.case,args.version,args.handoff)

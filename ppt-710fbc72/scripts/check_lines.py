@@ -1,4 +1,11 @@
 """Synthetic native-file round trips. Check display semantics separately from values."""
+import sys
+if __name__=='__main__':
+    sys.dont_write_bytecode=True
+    if any(x in ('--help','-h') for x in sys.argv[1:]):
+        print('Usage: python -B check_lines.py')
+        print(__doc__ or 'Run the local regression checks.')
+        raise SystemExit(0)
 import tempfile
 from pathlib import Path
 from io import BytesIO
