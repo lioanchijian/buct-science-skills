@@ -13,6 +13,7 @@ from lxml import etree as ET
 from chart_info import describe_chart, data_for, apply_format, compare_native
 from claim_check import attach as attach_numbers
 from native_table import grid_info, validate_grid, arrange, verify_grid
+import notation
 
 def read(path):
     return json.loads(Path(path).read_text(encoding='utf-8-sig'))
@@ -146,7 +147,9 @@ def insert(sl,b,slot,rect):
         else:
             obj=sl.shapes.add_textbox(*rect)
             obj.text_frame.word_wrap=True
-        fill(obj.text_frame,b['text'],b.get('pt'))
+        if b.get('notation'):
+            notation.restore(obj.text_frame,b['notation'],b['text'],b.get('pt'))
+        else:fill(obj.text_frame,b['text'],b.get('pt'))
         return obj
     if 'image' in b:
         if not b.get('caption'):
@@ -167,6 +170,11 @@ def insert(sl,b,slot,rect):
                 if j in numeric:
                     for para in cell.text_frame.paragraphs: para.alignment=PP_ALIGN.RIGHT
         arrange(obj.table,b,rect)
+        for cell in b.get('cell_notation',[]):
+            i,j=cell['cell']
+            target=obj.table.cell(i,j)
+            if target.is_spanned: raise ValueError('Hidden notation in merged cell')
+            notation.restore(target.text_frame,cell['notation'],target.text,b.get('pt'))
     elif 'chart' in b:
         from pptx.enum.chart import XL_CHART_TYPE
         c=b['chart']
@@ -207,7 +215,8 @@ def footers(sl,values,number,issues):
     for key in sorted(requested):
         issues.append('No usable layout placeholder: '+key)
 
-def make(p,page,issues):
+def make(p,page,issues,checks=None):
+    if checks is None:checks=[]
     if type(page.get('layout')) is not int or not 0<=page['layout']<len(layouts(p)):
         raise ValueError('Unknown layout index')
     if type(page.get('seconds')) not in (int,float) or not page['seconds']>0:
@@ -216,7 +225,10 @@ def make(p,page,issues):
     slots={s.placeholder_format.idx:s for s in sl.placeholders}
     title=sl.shapes.title
     if title is not None:
-        fill(title.text_frame,page['title'],page.get('title_pt'))
+        if page.get('title_notation'):
+            notation.restore(title.text_frame,page['title_notation'],page['title'],page.get('title_pt'))
+            checks.append((title.shape_id,None,page['title_notation']))
+        else:fill(title.text_frame,page['title'],page.get('title_pt'))
     elif not any(b.get('text')==page['title'] for b in page['blocks']):
         raise ValueError('No title slot. Place title explicitly in blocks.')
     used=set()
@@ -237,7 +249,10 @@ def make(p,page,issues):
                 raise ValueError('Absolute placement requires reason')
             rect=tuple(Pt(float(k)) for k in b['abs_pt'])
             issues.append('Free placement: '+b['reason'])
-        insert(sl,b,slot,rect)
+        obj=insert(sl,b,slot,rect)
+        if b.get('notation'):checks.append((obj.shape_id,None,b['notation']))
+        for cell in b.get('cell_notation',[]):
+            checks.append((obj.shape_id,cell['cell'],cell['notation']))
     for k,slot in slots.items():
         if k not in used and not (title is not None and title.shape_id==slot.shape_id):
             e=slot._element
@@ -420,10 +435,12 @@ def build(planfile,output,skip=False):
     pages=plan['pages']
     if not pages:
         raise ValueError('Empty deck')
+    notation_checks=[]
     for i,page in enumerate(pages,1):
         issues=[]
         refs=sources(page,issues)
-        sl=make(p,page,issues)
+        notation_checks.append([])
+        sl=make(p,page,issues,notation_checks[-1])
         annotate(sl,page,refs)
         index.append(dict(page=i,role=page['role'],claim=page['claim'],sources=refs,
                           seconds=page['seconds'],issues=issues,uncertainty=page.get('uncertainty',[])))
@@ -434,6 +451,7 @@ def build(planfile,output,skip=False):
     assert len(p.slides)==len(index)
     for i,sl in enumerate(p.slides):
         index[i].update(slideinfo(sl),geometry=geometry(sl,p))
+        index[i]['notation_verified']=notation.verify(sl,notation_checks[i])
         planned=[b for b in pages[i]['blocks'] if 'table' in b]
         native=[s.table for s in sl.shapes if s.has_table]
         if len(planned)!=len(native): raise ValueError('Table count after save')

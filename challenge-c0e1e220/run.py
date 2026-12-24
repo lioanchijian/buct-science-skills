@@ -109,6 +109,47 @@ def numeric_rule(field, spec):
 def signature(row):
     return tuple((type(x).__name__, x) for x in row.values())
 
+
+def raw_audit(rows,cfg,out):
+    """Inspect original rows before conversion, deduplication and complete-case selection."""
+    logs={k:[] for k in ('missing','duplicate','outlier','mismatch')}
+    seen={}
+    def record(k,i,col,value,why):
+        logs[k].append(dict(record=i,field=col,raw=value,reason=why))
+    for i,r in enumerate(rows,1):
+        sig=signature(r)
+        if sig in seen:record('duplicate',i,'*','','exact copy of '+str(seen[sig]))
+        else:seen[sig]=i
+    for k in rows[0]:
+        spec=cfg['fields'].get(k,{})
+        missing=spec.get('missing',cfg.get('missing',['']))
+        numeric=[]
+        for i,r in enumerate(rows,1):
+            val=r[k]
+            s=str(val).strip()
+            if val is None or s in missing:
+                record('missing',i,k,val,'SQL NULL' if val is None else 'blank or declared code')
+            elif spec.get('type')=='number':
+                try:
+                    v=float(decimal(s))
+                    if not np.isfinite(v):raise ValueError
+                    numeric.append((i,v))
+                except (ValueError,InvalidOperation,OverflowError):
+                    record('mismatch',i,k,val,'invalid numeric input')
+            elif spec.get('type')=='category' and 'levels' in spec and spec.get('map',{}).get(s,s) not in spec['levels']:
+                record('mismatch',i,k,val,'undeclared category')
+            elif spec.get('type')=='date':
+                try:datetime.datetime.strptime(s,spec['format'])
+                except ValueError:record('mismatch',i,k,val,'invalid date')
+        if len(numeric)>=4:
+            q1,q3=np.percentile([v for _,v in numeric],[25,75])
+            delta=(q3-q1)*1.5
+            for i,v in numeric:
+                if v<q1-delta or v>q3+delta:
+                    record('outlier',i,k,rows[i-1][k],'raw pooled IQR screen only, no deletion')
+    for name,events in logs.items():write(out/(name+'_audit.csv'),events,['record','field','raw','reason'])
+    return {k:len(v) for k,v in logs.items()}
+
 def clean(rows,cfg,out,report):
     defs=cfg["fields"]
     conversion = {k:numeric_rule(k,v) for k,v in defs.items() if v["type"]=="number"}
@@ -249,6 +290,12 @@ def plot(path,xs,labels,unit,assoc,xunit,paired_design=False):
     return matplotlib.__version__
 
 def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
+    need(not any(k in j for k in ('controls','covariates','adjust_for','confounders','adjustment')),
+         'use test=adjusted_ols and adjust for covariates, not an unadjusted test')
+    if j.get('test')=='adjusted_ols':
+        from adjusted import adjusted_job
+        return adjusted_job(rows,j,cfg,a,out,index,locked,r,crosscheck)
+    need('adjust' not in j,'adjust cannot be ignored. Choose adjusted_ols or omit adjust')
     if j.get('test')=='fisher':
         return binary_job(rows,j,cfg,a,out,index,locked,r)
     defs=cfg['fields']
@@ -323,11 +370,12 @@ def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
 def run(plan,out):
     out.mkdir(parents=True,exist_ok=False)
     r=dict(status='partial',alerts=[],jobs=[],python=platform.python_version(),numpy=np.__version__,
-           scipy=scipy.__version__,sqlite=sqlite3.sqlite_version,implementation='1.5.0')
+           scipy=scipy.__version__,sqlite=sqlite3.sqlite_version,implementation='1.6.0')
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('default')
         try:
             cfg=json.loads(plan.read_text(encoding='utf-8-sig'))
+            need(not cfg.get('review_required') and cfg.get('case_id') is not None,'review starter plan and confirm case ID before analysis')
             r['case_id']=cfg['case_id']
             r['plan']=cfg
             a=cfg.get('alpha',.05)
@@ -339,7 +387,7 @@ def run(plan,out):
             need(corr in ('holm','bonferroni','bh'),'correction must be holm, bonferroni or bh')
             r.update(alpha=a,bootstrap=b,seed=seed,correction=corr)
             need(cfg['evidence'] and cfg['design'],'cite dictionary and design')
-            for f in ['run.py','inference.py','inspect_case.py','interpretation.py','proportions.py']:shutil.copyfile(Path(__file__).with_name(f),out/f)
+            for f in ['run.py','inference.py','inspect_case.py','interpretation.py','proportions.py','adjusted.py']:shutil.copyfile(Path(__file__).with_name(f),out/f)
             replay=cfg.copy()
             for name in ['source','mirror']:
                 if name not in cfg:continue
@@ -358,6 +406,7 @@ def run(plan,out):
                         r['alerts'].append('analysis fields not covered by mirror.map')
             save(out/'replay.json',replay)
             save(out/'raw.json',rows)
+            r['before_cleaning']=raw_audit(rows,cfg,out)
             clean_rows=clean(rows,cfg,out,r)
             r['numeric_profile']={k:describe(array([v for v in clean_rows if v[k] is not None],k),a)
                                   for k,spec in cfg['fields'].items() if spec['type']=='number' and spec.get('unit') not in [None,'','?','unknown']}
@@ -394,7 +443,11 @@ def run(plan,out):
     return safe(r)
 
 if __name__=='__main__':
-    if len(sys.argv)!=3:sys.exit("python run.py PLAN.json NEW_OUTPUT_DIR")
-    r=run(Path(sys.argv[1]),Path(sys.argv[2]))
+    import argparse
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('plan',type=Path)
+    parser.add_argument('out',type=Path)
+    args=parser.parse_args()
+    r=run(args.plan,args.out)
     print(r['status'],r['alerts'])
     sys.exit(0 if r['status']=='computed' else 2)

@@ -160,9 +160,12 @@ def stage(case,version,dest):
               slides=review['slides'],slide_count=len(pages),
               export_artifact=pdf,content_map=[{k:pg[k] for k in ('page','role','claim','sources','seconds','uncertainty')} for pg in pages],
               compliance_checks={'audit':'audit.json','mapping':'pages.json','plan':'plan.json',
-                                 'n_pages':len(pages),'seconds':sum(pg['seconds'] for pg in pages),
+                                 'n_pages':len(pages),'seconds':review['total_s'],
                                  'flags':audit['flags'],'render':preview['state'],'changes':audit['changes']},
               exceptions=exc)
+    if plan.get('sparse'):
+        for row in data['content_map']:
+            if row['page'] not in plan['reviewed_pages']:row['seconds']=None
     required=[k for k in keys(c.get('output_contract')) if k]
     todo=[k for k in required if k not in data]
     speaker={str(pg['page']):pg.get('notes','') for pg in pages}

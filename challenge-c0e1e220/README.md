@@ -1,4 +1,4 @@
-# 可复核科研统计 1.5.0
+# 可复核科研统计 1.6.0
 
 独立的统计分析 Skill。入口见 [SKILL.md](SKILL.md)。核心命令生成可重放的统计证据集，Agent 按当次任务补齐科学判断、正式契约和报告。仅面向已有数据的分析，实验设计、样本量规划与论文写作在范围外。
 
@@ -42,6 +42,31 @@ SQLite 对照示意片段，实际运行时替换路径、表名和字段。
 ```json
 {"mirror":{"path":"observations.sqlite","table":"lab","map":{"unit":"id","batch":"batch","reading":"value","day":"date"}}}
 ```
+
+## 从原始表到复算
+
+```sh
+python -B inspect_case.py demo.csv --init draft.json
+python -B run.py demo.json new-audit
+python -B verify_recompute.py demo.json new-audit
+python -B check_adjusted.py
+```
+
+首行仅起草字段，后两条分析命令使用已经审核的 `demo.json`。CSV、TSV 和 SQLite 单表最多抽查 2048 行，数据库要指定 `--table`。低基数整数可能是分类编码。对照字典核实全表类型、主键、单位、参考组、缺失码、独立观测依据、重复处理与 jobs，再将 `review_required` 设为 false。保留原始计划和输入文件。
+
+`missing_audit.csv` 和 `duplicate_audit.csv` 检查清洗前的缺失与完全重复行。`outlier_audit.csv` 对声明的数值字段做 IQR 筛查，命中不自动删行。`mismatch_audit.csv` 列出类型或水平与字典不符的观测。
+
+核查脚本校验清单，从原计划和原始输入重新执行，并对照纳入记录、结果和报告。Welch 与合并方差 t 检验、Pearson 相关及斜率、调整模型主系数及其 HC3 推断另用独立公式复算。其余方法依靠重跑核对。检查返回的 `separate_formula_checks` 确认覆盖范围，仍须审阅设计和解释。
+
+## 按预设协变量调整
+
+独立观测、连续结局且可接受共同线性斜率时，在 `jobs` 中使用以下一项。
+
+```json
+{"test":"adjusted_ols","x":"x","y":"y","adjust":["batch"]}
+```
+
+`x` 与 `y` 需声明数值类型和单位。协变量可为数值，或为显式列出 `levels` 的类别，第一水平作参照。以全部所需列的完整观测为共同分母，同时报告粗斜率、调整斜率、HC3 标准误和基于残差自由度的 t 推断。结合偏回归、方差膨胀因子、杠杆值与删一斜率核查结果。共线、缺少参考水平或无法估计时先复核计划。重复测量、聚类与因果效应需另行论证。
 
 ## 两独立组的事件比例
 

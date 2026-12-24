@@ -10,7 +10,7 @@ description: "科研数据统计分析与结果解读。遇到 CSV、SQLite、�
 ## 1 先获取契约，尽早交付
 
 1. 读取 `/input/case.json`、实际 `task.md`、资源清单与字典、来源注释和许可。长 JSON 按字段分段看，别只看开头。记录原始 `case_id`、问题、研究单位、必交文件名、`output_contract` 每个键和嵌套类型、单位、参考组、阈值和舍入规则。有冲突时优先本案例明确要求，列出无法调和之处。
-2. 在 `/app/work` 写可执行的 `prepare.py` 和 `finish.py`。先向 `/app/output/result.json` 写入保留原类型的 case_id、原始契约字段及诚实的 partial 状态。无值按契约表示并记录缺失原因。每完成一环就更新，最终从真实产物装配。平台限制 64 次模型请求、900 秒，优先完成所有主问题，留最后约 20% 预算核查。脚本位置示例
+2. 在 `/app/work` 写可执行的 `prepare.py` 和 `finish.py`。先向 `/app/work/final.json` 写入保留原类型的 case_id、原始契约字段及诚实的 partial 状态。无值按契约表示并记录缺失原因。每完成一环就更新，最终从真实产物装配。平台限制 64 次模型请求、900 秒，优先完成所有主问题，留最后约 20% 预算核查。脚本位置示例
 
 ```sh
 S=/skills/weekly-skill
@@ -22,7 +22,7 @@ python -c "import sqlite3, numpy, scipy.stats, matplotlib; print(sqlite3.sqlite_
 cat "$S/demo.json"
 ```
 
-3. 阅读本目录 README 的接口和边界。用实际文件生成 `plan.json`，保存依据文件名和段落、字段映射、主键与缺失定义、分析单位、研究问题和预设选择理由。按需展开嵌套 JSON 或从实际工作簿指定 sheet 导出 UTF-8 CSV，记录原单元格、行号、转换代码和前后计数。只读输入。不要凭列序强行套映射。
+3. 对单表可用 `python -B "$S/inspect_case.py" SOURCE --init draft.json --case /input/case.json` 起草计划，SQLite 另给 `--table 表名`。确认原始表、字段、单位、主键、重复与缺失规则、设计和证据后填写 jobs，解除 review_required。阅读本目录 README 的接口和边界。用实际文件生成 `plan.json`，保存依据文件名和段落、字段映射、主键与缺失定义、分析单位、研究问题和预设选择理由。按需展开嵌套 JSON 或从实际工作簿指定 sheet 导出 UTF-8 CSV，记录原单元格、行号、转换代码和前后计数。只读输入。不要凭列序强行套映射。
 
 ## 2 输入核验决定能算什么
 
@@ -32,6 +32,8 @@ cat "$S/demo.json"
 
 ## 3 分析与运行
 
+要求控制批次等协变量时，先核对独立观测与共同斜率假设。将 `{"test":"adjusted_ols","x":"x","y":"y","adjust":["batch"]}` 的字段替换为实际列名。核对类别顺序、完整观测与剔除行，比较同一批记录的调整前后斜率。详见 [README](README.md)。不要给简单相关附加 adjust。
+
 秩相关先确认观测单位与配对可交换性。独立观测的 spearman 作业可设 spearman_p 为 auto、exact、monte_carlo 或 asymptotic。auto 在 4 至 9 对时全排列，10 至 500 对时默认随机置换 9999 次，再大时使用渐近法。按工单预先选择方法，报告双侧定义、并列秩、随机种子与实际次数。连续时间序列、家庭或中心聚类、重复测量不能直接打乱行配对。核查留一法的近似 p 值与主检验结果时要明确区分。
 
 两独立组比较二分类结局时，在 `fields` 明确两个类别，指定 `test=fisher`、事件 `event`、组序与独立单位 `key`。按组列出分子、分母、组别或结局缺失，复核精确检验和比例差区间。参见 [示例计划](README.md)。配对比例、汇总频次或聚类数据另行建模。
@@ -39,17 +41,18 @@ cat "$S/demo.json"
 优先案例明确的估计目标、预设方法和校正族。每一主问题建立 job；每个数值字段按其自身有效样本描述。按 README 预先声明独立、配对、聚类设计，先检查分布、异常、方差、假设和独立性依据，再算推断。要求均值差不能悄悄改成秩效应。组数大于二做总体检验与必要的多重校正；计划可用 correction 指定 Holm（默认）、Bonferroni 或 Benjamini-Hochberg，按 `adjusted_p` 及 `correction` 报告校正结果，区分总体问题族与各作业内的两两比较族。连续关联审查散点、线性、离群、残差与混杂。小样本且大量结、严重偏态、聚类或非独立时不强行使用渐近 p。配对差值偏态或样本很小时用 paired_rank：Wilcoxon 符号秩、零差值单列、Hodges-Lehmann 位移，以及符号计数与精确 Clopper-Pearson 区间；paired_auto 仅作探索路由。连续型两组比较与相关可给出逐一剔除一个观测的敏感性范围；均值类检验先减去共同工作原点，平移大常数不应改变结果。超过 400 对时不做该审计并如实说明。必要时在工作目录补写适配分析，如按个体重采样、置换、分类列联表、回归或指定置信区间；保存扩展代码和核验，明确条件。任务范围不匹配时仍尽量完成独立的部分。
 
 ```sh
-python "$S/run.py" /app/work/plan.json /app/output/audit
+python "$S/run.py" /app/work/plan.json /app/work/audit
 # 阅读 analysis.json 的 alerts、warnings、jobs、events.csv 与图。返回 2 也要查看已完成部分。
+python -B "$S/verify_recompute.py" /app/work/plan.json /app/work/audit
+# 按实际契约生成 final.json，将指定附件备至 /app/work/handoff
 python /app/work/finish.py
-python "$S/inspect_case.py" /input --check /app/output
 ```
 
 每次重跑用新的目录。缺包先看已安装解释器与 resources 清单，无网络时可用标准库 csv、sqlite3、statistics 独立完成清洗、描述与 SQL；推断缺依据时标为部分完成。若计算量大，先做低成本完整概览或主终点，利用 analysis.json 分段结果，再补区间和重要敏感性分析。不要带入示例路径。
 
 ## 4 交付前逐条核对
 
-- 最终结果在 `/app/output`，按原契约原键原类型逐项回答，保持 case_id 完全相同。脚本的 analysis.json 是中间证据。把实际数值、字段、规则和解释放入最终要求的位置，不只给路径。严格契约不允许额外键时将补充证据写入同目录 report.md 和附件。附上 prepare.py、finish.py、转换与分析代码、版本、种子、计划、快照或合规哈希、字段表、查询、清洗表、日志和图。图须查阅 PNG，尤其中文缺字、单位、比例和组序；需要时改标签重画并保留代码。
+- 最终结果在 `/app/output`，按原键名、层级与类型回答，保留 case_id。把实际数值、字段、规则、解释和局限写在要求的位置。核查图中文字、单位、组序与比例。将脚本、版本、种子、计划、原表摘要、查询、审计与图存在工作区，仅收集契约指定的附件。
 - 对每条结论写清群体和设计、组序、n、缺失与异常、描述量和单位、方法与依据、假设检验统计量及 p、检验量及适用自由度、原始与调整 p、效应定义、方向、区间算法和置信水平、实际意义阈值、限制和证据定位。例如引用“原表文件与字段 → events.csv 记录号 → analysis.json jobs[0].used / result → plot_01.png”。极小 p 用科学计数或上界，不能报告 p=0。区间与点估计用相同参数和方向，保留足够精度。严格区分多重校正后的证据与单项区间。未显著不代表相同，统计显著不保证实际重要，观察关联不表因果，区间不代表个体取值范围。不确定性和人工确认落实到字段、对结论的影响、可执行的补救。
 - 按原任务逐项重新计算关键数字，复核原始行数守恒、单位转换、配对数和分母、区间与检验、组序符号、校正族、SQL 一致性及来源定位。校验器只辅助查顶层字段和校验和，人工检查嵌套字段、格式与所有交付路径。报告材料缺失、语义无法判断、运行失败三者各自的情况和可恢复操作。中间 computed 只表示计算完成，尚需做上述解读与检查。
 
@@ -57,6 +60,9 @@ python "$S/inspect_case.py" /input --check /app/output
 
 把准备交付的真实内容写入 /app/work/final.json（保留原始 case_id 与全部原 output_contract 字段），再用下面的命令生成 result.json，核对必填键、嵌套字段、类型、枚举和每个文件是否存在且可读：
 
-    python -B "$S/deliver.py" /input/case.json /app/work/final.json /app/output 实际交付文件名…
+    python -B "$S/deliver.py" /input/case.json /app/work/final.json /app/output 实际交付文件名… --from /app/work/handoff
+    python -B "$S/inspect_case.py" /input --check /app/output
+
+用 `--from` 时，附件逐个写相对路径，目录与文件名以案例为准。`result.json` 由工具生成，不列入附件参数。工作目录与交付目录必须分开，交付目录应为空或尚未创建。工具检查 `allowed_files` 和 `required_files` 中的文件规则，`*` 仅匹配一层，`**` 可跨层。无关草稿和内部审计留在工作区。省略 `--from` 可在已放好附件的目录原地检查。
 
 命令只做契约与文件核对，科学含义、自由文本要求和图表内容仍需按上文逐条复查；未通过时保留原因，修正后换新目录重跑。

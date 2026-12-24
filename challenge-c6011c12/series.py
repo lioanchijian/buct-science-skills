@@ -1,6 +1,7 @@
 """Apply an explicit, reusable asset map to ID-addressable SVGs. Python >=3.8."""
 import argparse, base64, copy, hashlib, json, math, os, re, shutil, subprocess
 import tempfile
+import csv
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -179,12 +180,18 @@ def shield(icon,props):
         for prop in PAINT_PROTECT:
             if prop not in vals and prop in e.attrib: vals[prop]=e.get(prop)
         return vals
-    def walk(e,parent):
+    targets={ref[1:] for use in icon.iter(tag('use')) for key,ref in use.attrib.items()
+             if key.split('}')[-1]=='href' and ref.startswith('#')}
+    def walk(e,parent,in_instance=False):
+        in_instance=in_instance or e.get('id') in targets
         own=own_values(e)
         values={}
         for prop in props:
             if prop in PAINT_INHERIT:
-                values[prop]=own.get(prop,parent.get(prop,PAINT_INHERIT[prop]))
+                # A referenced shape inherits from each <use>, not its
+                # lexical parent in <defs>. Retain concrete paint elsewhere.
+                default='inherit' if in_instance else parent.get(prop,PAINT_INHERIT[prop])
+                values[prop]=own.get(prop,default)
             else:
                 values[prop]=own.get(prop,PAINT_OWN[prop])
         kept={}
@@ -195,7 +202,7 @@ def shield(icon,props):
         for prop in sorted(props):
             kept[prop]=values[prop]+' !important'
         e.set('style',';'.join(k+':'+v for k,v in kept.items()))
-        for child in e: walk(child,values)
+        for child in e: walk(child,values,in_instance)
     walk(icon,{})
 def style(e,attrs):
     require(attrs and set(attrs)<=ALLOWED, 'invalid style key or empty style')
@@ -223,6 +230,67 @@ def mount(slot,box,path,code,protect=()):
     icon.set('preserveAspectRatio','xMidYMid meet')
     for e in list(slot): slot.remove(e)
     slot.append(icon)
+def text_parts(element):
+    for node in element.iter():
+        require(node.tag in (tag('text'),tag('tspan')),'review text paths or linked text manually')
+    def walk(node):
+        if node.text:yield node,'text',node.text
+        for child in node:
+            yield from walk(child)
+            if child.tail:yield child,'tail',child.tail
+    return list(walk(element))
+
+
+def glossary(path):
+    terms={}
+    with path.open('r',encoding='utf-8-sig',newline='') as f:
+        rows=csv.DictReader(f)
+        require(rows.fieldnames==['old','new'],'terms.csv requires old,new headers')
+        for row in rows:
+            a,b=row['old'],row['new']
+            require(None not in row and a and b and a.strip() and b.strip() and a not in terms,'invalid or duplicate term')
+            if a!=b:terms[a]=b
+    require(terms and not set(terms).intersection(terms.values()),'resolve ambiguous chained terms')
+    def token(word):
+        left=r'(?<![A-Za-z0-9_])' if re.match('[A-Za-z0-9_]',word[0]) else ''
+        right=r'(?![A-Za-z0-9_])' if re.match('[A-Za-z0-9_]',word[-1]) else ''
+        return left+re.escape(word)+right
+    # Match new phrases too. A matched canonical label is consumed unchanged.
+    pattern=re.compile('|'.join(token(w) for w in sorted(set(terms)|set(terms.values()),key=lambda k:(-len(k),k))))
+    return terms,pattern
+
+
+def rewrite(element,pair=None,lexicon=None):
+    slices=text_parts(element)
+    original=''.join(m[2] for m in slices)
+    if pair is not None:
+        require(isinstance(pair,list) and len(pair)==2 and original==pair[0] and
+                isinstance(pair[1],str) and original and pair[1].strip(),'wrong source term')
+        changes=[(0,len(original),pair[1])]
+    else:
+        terms,pattern=lexicon
+        changes=[(m.start(),m.end(),terms[m[0]]) for m in pattern.finditer(original) if m[0] in terms]
+    positions=[]
+    start=0
+    for node,attr,txt in slices:
+        positions.append((node,attr,start,start+len(txt)))
+        start+=len(txt)
+    expected=original
+    for lo,hi,sub in reversed(changes):
+        expected=expected[:lo]+sub+expected[hi:]
+        for node,attr,u,v in positions:
+            if v<=lo or u>=hi:continue
+            existing=getattr(node,attr)
+            # Retain the formatting of each old span and place any added
+            # suffix in the final matched span. Keep non-target text intact.
+            piece=sub[max(0,u-lo):None if v>=hi else v-lo]
+            setattr(node,attr,existing[:max(0,lo-u)]+piece+existing[min(v,hi)-u:])
+    require(''.join(element.itertext())==expected,'text reconstruction failed')
+    if lexicon is not None:
+        require(not any(m[0] in terms for m in pattern.finditer(expected)),'ambiguous glossary would change twice')
+    return [original,expected]
+
+
 def frozen(tree,slots,styles,terms):
     tree=copy.deepcopy(tree)
     parents={child:parent for parent in tree.iter() for child in parent}
@@ -236,7 +304,8 @@ def frozen(tree,slots,styles,terms):
                 parent.insert(at,ET.Element(tag('g'),{'id':i}))
     for e in tree.iter():
         i=e.get('id')
-        if i in terms: e.text=None
+        if i in terms:
+            for node,attr,_ in text_parts(e):setattr(node,attr,None)
         if i in slots:
             for x in list(e): e.remove(x)
         if i in styles:
@@ -342,14 +411,25 @@ def build(planfile,out):
             attrs={i:kit['styles'][r] for i,r in roles.items()}
             labels=inspect_svg(b)['labels']
             require(labels==fig.get('labels',labels),'source text mismatch')
-            terms=fig.get('terms',{})
+            terms=dict(fig.get('terms',{}))
+            lex=fig.get('terms_csv',plan.get('terms_csv'))
+            require(not (terms and lex),'choose explicit terms or a single glossary')
+            if lex:
+                dictionary=glossary(locate(base,lex,[kitfile.parent]))
+                for node in root.iter(tag('text')):
+                    old,new=rewrite(copy.deepcopy(node),lexicon=dictionary)
+                    if old!=new:
+                        require(node.get('id'),'give the changed text a stable id')
+                        terms[node.get('id')]=[old,new]
             protected=frozen(root,slots,attrs,terms)
             protect=css_props(root)
             parents={child:parent for parent in root.iter() for child in parent}
             for i,pair in terms.items():
                 e=index[i]
-                require(e.tag in [tag('text'),tag('tspan')] and not len(e) and len(pair)==2 and e.text==pair[0] and pair[1],'wrong source term '+i)
-                e.text=pair[1]
+                require(e.tag in [tag('text'),tag('tspan')],'not a text element '+i)
+                require(not any(c is not e and c.get('id') in terms for c in e.iter()),'overlapping term targets')
+                if lex:require(rewrite(e,lexicon=dictionary)==pair,'glossary drift')
+                else:rewrite(e,pair=pair)
             approved=[''.join(e.itertext()) for e in root.iter(tag('text'))]
             records=[]
             for j,(i,c) in enumerate(fig['instances'].items()):

@@ -4,6 +4,8 @@ from pptx.chart.data import CategoryChartData
 from pptx.enum.chart import XL_LEGEND_POSITION, XL_LABEL_POSITION, XL_MARKER_STYLE, XL_CHART_TYPE
 from pptx.oxml.xmlchemy import OxmlElement
 from math import isfinite
+from pptx.dml.color import RGBColor
+import re
 
 LABEL_FLAGS = ("show_category_name","show_series_name","show_value","show_legend_key","show_percentage")
 
@@ -129,10 +131,53 @@ def series_format(s):
     return el.text if el is not None and el.text else "General"
 
 
+def point_colors(chart):
+    """Keep explicit RGB overrides tied to both the category and the series.
+    Return a manual-review record for richer content, without changing it."""
+    rows=[]
+    manual={'manual':'Review individual point formatting or provide a verified replacement'}
+    if not any(n.tag==qn('c:dPt') for n in chart._chartSpace.iter()):return rows
+    if len(chart.plots)!=1 or chart.chart_type not in (XL_CHART_TYPE.BAR_CLUSTERED,XL_CHART_TYPE.COLUMN_CLUSTERED):
+        return manual
+    labels=[str(v.label) for v in chart.plots[0].categories]
+    seen=set()
+    for j,s in enumerate(chart.series):
+        for point in s._element.findall(qn('c:dPt')):
+            if list(n.tag for n in point)!=[qn('c:idx'),qn('c:spPr')]:return manual
+            idx,style=point
+            if len(style)!=1 or style[0].tag!=qn('a:solidFill') or len(style[0])!=1:return manual
+            col=style[0][0]
+            if (col.tag!=qn('a:srgbClr') or len(col) or style.attrib or style[0].attrib or
+                not re.fullmatch('[0-9A-Fa-f]{6}',col.get('val',''))):return manual
+            if not idx.get('val','').isdigit():return manual
+            i=int(idx.get('val'))
+            if (j,i) in seen or i>=len(labels) or i>=len(s.values) or s.values[i] is None:return manual
+            seen.add((j,i))
+            rows.append(dict(series=s.name,index=i,category=labels[i],rgb=col.get('val').upper()))
+    if len(rows)!=sum(1 for n in chart._chartSpace.iter() if n.tag==qn('c:dPt')):return manual
+    return rows
+
+
+def apply_points(chart,spec):
+    rows=spec['point_colors']
+    if not isinstance(rows,list):raise ValueError('Review custom point styling')
+    series={s.name:s for s in chart.series}
+    for r in rows:
+        i=r['index']
+        if (type(i) is not int or not 0<=i<len(spec['categories']) or
+                str(spec['categories'][i])!=r['category'] or r['series'] not in series or
+                spec['series'][r['series']][i] is None):
+            raise ValueError('Point color no longer matches category and series')
+        paint=series[r['series']].points[i].format.fill
+        paint.solid()
+        paint.fore_color.rgb=RGBColor.from_string(r['rgb'])
+    if point_colors(chart)!=rows:raise ValueError('Point color mapping mismatch')
+
+
 def describe_chart(c):
     # Read the actual axes, cached values, category names and titles. Never
     # create a missing title just by reading the title accessor.
-    d=dict(kind=str(c.chart_type), blanks=blank_mode(c), title=c.chart_title.text_frame.text if c.has_title else None,
+    d=dict(kind=str(c.chart_type), blanks=blank_mode(c), point_colors=point_colors(c),title=c.chart_title.text_frame.text if c.has_title else None,
            legend=c.has_legend,
            series=[dict(name=s.name,values=list(s.values),number_format=series_format(s)) for s in c.series])
     if c.chart_type in (XL_CHART_TYPE.LINE,XL_CHART_TYPE.LINE_MARKERS):
@@ -190,6 +235,7 @@ def data_for(spec,previous=()):
 
 def apply_format(chart,spec):
     set_display(chart,spec)
+    if spec.get('point_colors'):apply_points(chart,spec)
     if "data_labels" in spec:
         set_labels(chart.plots[0],spec["data_labels"])
     for attr in ("gap_width","overlap"):
@@ -241,6 +287,8 @@ def apply_format(chart,spec):
 
 def compare_native(spec,actual):
     """Identify any semantic change in the chart after saving and reopening."""
+    if spec.get('point_colors',[])!=actual.get('point_colors',[]):
+        raise ValueError('Chart point colors changed')
     if "kind" in spec:
         desired=str(getattr(XL_CHART_TYPE,spec["kind"],spec["kind"]))
         if actual.get("kind")!=desired: raise ValueError("Chart type changed")

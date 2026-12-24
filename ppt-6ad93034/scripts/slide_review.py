@@ -132,8 +132,11 @@ def summary(plan,pages,audit,folder):
             proof['rejected']=rejected
             proof['changed_xml']=i in audit['fidelity']['changed_slides']
             proof['changed_notes_xml']=i in audit['fidelity']['changed_notes_slides']
+        if plan.get('sparse') and len(plan.get('reviewed_pages',[]))!=len(pages):
+            proof['talk'].update(start_s=None,end_s=None,seconds=pg['seconds'] if i in plan['reviewed_pages'] else None)
         results.append(proof)
         offset+=pg['seconds']
+    if plan.get('sparse') and len(plan.get('reviewed_pages',[]))!=len(pages):offset=None
     return dict(slides=results,themes=themes,target_themes=target_themes,total_s=offset,
                 review_required=True,details='pages.json',scope='Theme declarations and measured objects, not full font resolution')
 

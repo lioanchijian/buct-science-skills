@@ -53,6 +53,15 @@ def contrast(z,level):
         lines.append("- 分组比例按独立样本估计，未作连续性校正。")
     if 'hedges_g' in z:
         lines.append(f"- Hedges g 为 {fmt(z['hedges_g'])}，重采样区间 {fmt(z['g_bootstrap']['ci'])}。")
+    if effect=='adjusted_slope':
+        controls=[q['field']+(' ('+str(q['level'])+' vs '+str(q['reference'])+')' if q['kind']=='indicator'
+                              else ' ['+q['unit']+']') for q in z['controls']]
+        lines.append("- 调整项为 "+'、'.join(controls)+"。含截距，假定观测独立、斜率相同且关系线性。区间与双侧 p 使用 HC3 稳健标准误和残差自由度的 t 近似。")
+        lines.append(f"- 同样 {z['n']} 个完整观测的未调整斜率为 {fmt(z['crude_slope'])}，调整后为 {fmt(point)}，"
+                     f"标准误 {fmt(z['se'])}。调整 R² 为 {fmt(z['adjusted_R2'])}，目标变量的方差膨胀因子为 {fmt(z['focal_VIF'])}。")
+        if z['sign_reversal']:lines.append("- 调整前后方向相反。需复核组别构成与模型假设，不能将混合样本的方向解释为组内规律。")
+        lines.append(f"- 逐例剔除后的斜率范围为 {fmt(z['deleted_slope_range'])}，其中 {z['sign_changes_on_deletion']} 次改变方向。"
+                     f"影响最大的是原始第 {z['largest_slope_change_record']} 条。未自动删行。残差和杠杆值见 {z['diagnostics_file']}。")
     if z.get('OLS'):
         o=z['OLS']
         lines.append(f"- 含截距线性拟合。斜率 {fmt(o['slope'])}，区间 {fmt(o['slope_ci'])}，"
@@ -79,6 +88,10 @@ def write_report(folder):
            f"执行状态为 {r['status']}。原始 {r['n_raw']} 行，排除重复 {r['excluded_duplicates']} 行，"
            f"清洗后 {r['n_clean']} 行。每个分析使用自己的有效分母。","",
            "研究设计依据 "+str(r["plan"]["design"]),"","字段依据 "+str(r["plan"]["evidence"])]
+    if r.get('before_cleaning'):
+        a=r['before_cleaning']
+        lines+=['','## 清洗前检查','',f"缺失 {a['missing']} 格，重复 {a['duplicate']} 行，原尺度离群标记 {a['outlier']} 格，格式或水平不符 {a['mismatch']} 格。",
+                "原始列按全表计算四分位距，仅作筛查。各分析另按组核查，不据此删值。"]
     if r.get('comparison'):
         c=r['comparison']
         lines+=["",f"按 {len(c['fields'])} 个映射字段逐行比对并计入重复次数。"
@@ -95,9 +108,12 @@ def write_report(folder):
         if j.get('paired_plot'):
             graph='同一编号的两次测量以直线相连' if j['paired_plot']=='connections' else '直方图表示每对的前组减后组'
             lines.append(f"完整配对 {len(j['used'][0])} 对，按编号对齐。{graph}。")
-        for group,d in zip(j.get("order",[]),j.get("descriptive",[])):
-            lines.append(f"- {group} 的 n={d['n']}，均值 {fmt(d.get('mean'))}，样本标准差 {fmt(d.get('sd'))}，"
-                         f"中位数 {fmt(d.get('median'))}，四分位数 {fmt([d.get('q1'),d.get('q3')])}。")
+        if j.get('descriptive'):
+            lines+=['','|组别|样本量|均值|样本标准差|中位数|第 1 四分位数|第 3 四分位数|','|---|---:|---:|---:|---:|---:|---:|']
+            for group,d in zip(j.get('order',[]),j['descriptive']):
+                label=str(group).replace('|','\\|').replace('\n',' ')
+                lines.append('|'+label+'|'+'|'.join(fmt(d.get(k)) for k in ('n','mean','sd','median','q1','q3'))+'|')
+            lines.append('')
         for d in j.get("proportions",[]):
             lines.append(f"- {d['group']} 的事件 {j['event']} 为 {d['events']}/{d['n']}，非事件 {d['non_events']}，"
                          f"结局缺失或无效 {d['missing']}。比例 {fmt(d['rate'])}，Wilson {level} 区间 {fmt(d['ci'])}。")

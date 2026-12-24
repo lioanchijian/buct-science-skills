@@ -1,5 +1,6 @@
 """Translate a provenance plan from an existing deck onto target master/layout slots."""
 from deck import *
+import notation
 from collections import defaultdict
 from io import BytesIO
 import math
@@ -21,7 +22,26 @@ def label(s):
         return 'text'
     return 'other'
 
-def suggest(start,template,out):
+def layout_map(values,count,available):
+    if values is None:return {}
+    if not isinstance(values,list):raise ValueError('Expected an ordered layouts array')
+    selected={}
+    for i,row in enumerate(values,1):
+        page=row.get('page',i) if isinstance(row,dict) else i
+        k=row.get('layout_index') if isinstance(row,dict) else row
+        if type(page)!=int or not 1<=page<=count or page in selected or type(k)!=int or not 0<=k<available:
+            raise ValueError('Invalid or duplicate page/layout index. Check the target template.')
+        selected[page]=k
+    return selected
+
+
+def requested(case):
+    if not case:return None
+    contract=read(case).get('output_contract')
+    return contract.get('layouts') if isinstance(contract,dict) else None
+
+
+def suggest(start,template,out,case=None):
     before,target=Presentation(start),Presentation(template)
     choices=[]
     for i,l in enumerate(layouts(target)):
@@ -30,6 +50,7 @@ def suggest(start,template,out):
         boxes=[s for s in writable if None not in box(s)]
         choices.append(dict(layout=i,name=l.name,master=str(l.slide_master.part.partname),
                             slots={s.placeholder_format.idx:box(s) for s in boxes}))
+    forced=layout_map(requested(case),len(before.slides),len(choices))
     rows=[]
     for i,sl in enumerate(before.slides,1):
         title=sl.shapes.title
@@ -39,8 +60,9 @@ def suggest(start,template,out):
         def rank(l):
             slots=sorted((w*h for x,y,w,h in l['slots'].values()),reverse=True)
             return (len(slots)<len(content),abs(len(slots)-len(content)),-sum(slots))
+        options=[choices[forced[i]]] if i in forced else sorted(choices,key=rank)[:3]
         rows.append(dict(old_page=i,title_from=key(i,title) if title is not None else None,
-                         objects=items,notes=notes(sl),candidates=sorted(choices,key=rank)[:3]))
+                         objects=items,notes=notes(sl),contract_layout=forced.get(i),candidates=options))
     write(out,dict(start_sha256=digest(start),target_sha256=digest(template),source=rows))
     print(len(rows),'source slides,',len(choices),'layout options')
 
@@ -54,10 +76,12 @@ def native_chart(obj):
     cats=c.plots[0].categories
     if cats.depth!=1 or len({s.name for s in c.series})!=len(c.series):
         raise ValueError('Complex categories or duplicate series')
-    if any(n.tag in {qn('c:trendline'),qn('c:errBars'),qn('c:dispUnits'),qn('c:logBase'),qn('c:dateAx'),qn('c:dPt')}
+    if any(n.tag in {qn('c:trendline'),qn('c:errBars'),qn('c:dispUnits'),qn('c:logBase'),qn('c:dateAx')}
            for n in c._chartSpace.iter()):
-        raise ValueError('Point overrides, statistical, logarithmic, date or display-unit charts need verified mapping')
+        raise ValueError('Statistical, logarithmic, date or display-unit charts need verified mapping')
     meta=describe_chart(c)
+    if isinstance(meta.get('point_colors'),dict):
+        raise ValueError(meta['point_colors']['manual'])
     if (meta.get('data_labels') or {}).get('manual'):
         raise ValueError('Per-point or custom series labels require verified manual mapping')
     meta['kind']=kind
@@ -70,18 +94,46 @@ def recover(obj,b,assets,ref):
     mode=label(obj)
     if mode=='text':
         b['text']=obj.text
+        runs=notation.capture(obj.text_frame)
+        if runs:b['notation']=runs
     elif mode=='table':
         b['table']=[[c.text for c in row.cells] for row in obj.table.rows]
+        rich=[]
+        for i,row in enumerate(obj.table.rows):
+            for j,c in enumerate(row.cells):
+                if c.is_spanned: continue
+                runs=notation.capture(c.text_frame)
+                if runs:rich.append(dict(cell=[i,j],notation=runs))
+        if rich:b['cell_notation']=rich
         b.update(grid_info(obj.table))
         validate_grid(b['table'],b['merges'])
     elif mode=='image':
-        if any(abs(q)>1e-5 for q in (obj.crop_left,obj.crop_right,obj.crop_top,obj.crop_bottom)):
-            raise ValueError('Source picture is cropped. Review original and supply explicit replacement.')
         img=obj.image
         if img.ext.lower() not in ('png','jpeg','jpg','bmp','gif','tiff','tif'):
             raise ValueError('Unsupported picture type')
-        name=assets/(ref+'.'+img.ext)
-        name.write_bytes(img.blob)
+        crops=(obj.crop_left,obj.crop_top,obj.crop_right,obj.crop_bottom)
+        if any(crops):
+            # Never expose previously hidden pixels. Inner pixel bounds are
+            # deliberately rounded inward, including fractional crop edges.
+            from PIL import Image
+            if any(v<0 or v>=1 for v in crops):
+                raise ValueError('A padded or invalid crop needs verified mapping')
+            name=assets/(ref+'.png')
+            with Image.open(BytesIO(img.blob)) as im:
+                if getattr(im,'n_frames',1)!=1 or im.getexif().get(274,1)!=1:
+                    raise ValueError('Check orientation and frames before cropping')
+                w,h=im.size
+                l,t,r,d=crops
+                rect=[math.ceil(w*l-1e-8),math.ceil(h*t-1e-8),math.floor(w*(1-r)+1e-8),math.floor(h*(1-d)+1e-8)]
+                if rect[2]<=rect[0] or rect[3]<=rect[1]:raise ValueError('Empty crop')
+                visible=im.crop(rect).convert('RGBA')
+                visible.info.clear()
+                visible.save(name)
+                b['visible_crop']=dict(source_sha256=hashlib.sha256(img.blob).hexdigest(),
+                                       original_px=[w,h],rect_px=rect,visible_sha256=digest(name))
+        else:
+            name=assets/(ref+'.'+img.ext)
+            name.write_bytes(img.blob)
         b['image']=str(name.resolve())
     elif mode=='chart':
         b['chart']=native_chart(obj)
@@ -201,7 +253,7 @@ def review(template,f,plan):
                                notes_present=sum(bool(notes(sl)) for sl in p.slides)),
                 template_theme=theme(template),pages=rows)
 
-def migrate(planfile,out,skip=False):
+def migrate(planfile,out,skip=False,case=None):
     out=Path(out)
     assets=out/'assets'
     assets.mkdir(parents=True,exist_ok=False)
@@ -210,6 +262,17 @@ def migrate(planfile,out,skip=False):
     if plan['start_sha256']!=digest(plan['start']) or plan['target_sha256']!=digest(template):
         raise ValueError('Source or template version changed. Re-scan.')
     before=Presentation(plan['start'])
+    if case and read(case).get('case_id',plan['case_id'])!=plan['case_id']:raise ValueError('Case ID mismatch')
+    count=len(plan['pages'])
+    total=len(layouts(Presentation(template)))
+    contract=layout_map(requested(case),count,total)
+    planned=layout_map(plan.get('layouts'),count,total)
+    for i,pg in enumerate(plan['pages'],1):
+        choices=[m[i] for m in (contract,planned) if i in m]
+        if 'layout' in pg:choices.append(pg['layout'])
+        if not choices or len(set(choices))!=1:
+            raise ValueError('Missing or conflicting layout selection at page '+str(i))
+        pg['layout']=choices[0]
     src=lookup(before)
     usage=defaultdict(list)
     seen=set()
@@ -228,6 +291,9 @@ def migrate(planfile,out,skip=False):
             if pg.get('title',title.text)!=title.text and not pg.get('reason'):
                 raise ValueError('Explain title change')
             pg.setdefault('title',title.text)
+            if pg['title']==title.text:
+                runs=notation.capture(title.text_frame)
+                if runs:pg['title_notation']=runs
         if 'notes' not in pg:
             pg['notes']='\n'.join(notes(before.slides[j-1]) for j in old).strip()
         for b in pg['blocks']:
@@ -282,10 +348,11 @@ if __name__=='__main__':
     parser.add_argument('src')
     parser.add_argument('dest')
     parser.add_argument('index',nargs='?')
+    parser.add_argument('--case',help='Honor output_contract.layouts using 1-based page numbers and 0-based layout indices')
     opts=parser.parse_args()
     if opts.cmd=='scan':
         if not opts.index:
             parser.error('scan SOURCE.pptx TARGET.pptx INDEX.json')
-        suggest(opts.src,opts.dest,opts.index)
+        suggest(opts.src,opts.dest,opts.index,opts.case)
     else:
-        migrate(opts.src,opts.dest)
+        migrate(opts.src,opts.dest,case=opts.case)

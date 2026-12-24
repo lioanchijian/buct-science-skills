@@ -3,7 +3,8 @@ from decimal import Decimal, InvalidOperation
 import re
 import unicodedata
 
-TOKEN=re.compile(r'(?<![A-Za-z0-9_.])(?P<cmp><=|>=|[<>≤≥])?[ \t]*(?P<num>[+\-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+\-]?\d+)?)(?P<unit>[ \t]*[%‰]?)')
+TOKEN=re.compile(r'(?:(?P<cmp><=|>=|[<>≤≥])|(?<![A-Za-z0-9_.]))[ \t]*(?P<num>[+\-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+\-]?\d+)?)(?P<unit>[ \t]*[%‰]?)')
+UNIT=re.compile(r'(?:[kcmμunpM]?mol|[kcmμunpM]?g|[cmμun]?L|[kcmμunp]?m(?:2|3)?|[mμunp]?s|[kM]?Pa|[kMGT]?Hz|[mμk]?V|[mμk]?A|[mμk]?W|°C|K|min|h)(?:\s*/\s*(?:[cmμun]?L|[kcmμunp]?m(?:2|3)?|kg|g|s|min|h))?(?![A-Za-z0-9/])')
 CORRECTION=re.compile(r'\b(?:replac(?:e[sd]?|ing)|revis(?:e[sd]?|ion)|correction|corrected|instead of|erratum)\b|纠正|更正|替换|修订|勘误',re.I)
 
 
@@ -11,14 +12,21 @@ def normalized(text):
     return unicodedata.normalize("NFKC",str(text)).replace("−","-").replace("–"," ")
 
 
-def numbers(text):
-    for hit in TOKEN.finditer(normalized(text)):
+def observations(text):
+    value_text=normalized(text)
+    for hit in TOKEN.finditer(value_text):
         try:
             value=Decimal(hit['num'].replace(',',''))
         except InvalidOperation:
             continue
         relation={'≤':'<=','≥':'>='}.get(hit['cmp'],hit['cmp'] or '')
-        yield (relation,value,hit['unit'].strip()),hit[0].strip()
+        suffix=hit['unit'].strip()
+        unit=UNIT.match(value_text,hit.end()) if not suffix else None
+        yield (relation,value,suffix),hit[0].strip(),re.sub(r'\s','',unit[0]) if unit else ''
+
+
+def numbers(text):
+    for key,token,_ in observations(text):yield key,token
 
 
 def chart_values(chart):
@@ -51,16 +59,26 @@ def display_text(pg):
 
 def inspect_page(pg):
     mapping={}
+    units={}
     for i,s in enumerate(pg['sources'],1):
         if s.get('quote_check')!='matched': continue
-        for key,token in numbers(s.get('quote','')):
+        for key,token,unit in observations(s.get('quote','')):
             mapping.setdefault(key,{})[i]=bool(CORRECTION.search(s['quote']))
+            if unit:units.setdefault(key,{}).setdefault(unit,set()).add(i)
     entries={}
     for target,text in display_text(pg):
-        for key,token in numbers(text):
+        for key,token,unit in observations(text):
             found=mapping.get(key,{})
             state='check_context' if any(found.values()) else 'quote_token' if found else 'unlinked'
             record=entries.setdefault(key,dict(literal=token,where=[],source_numbers=list(found),state=state))
+            if unit:
+                source_units=units.get(key,{})
+                matches=sorted(source_units.get(unit,()))
+                record.setdefault('unit_checks',[]).append(dict(where=target,displayed=unit,
+                    quoted=sorted(source_units),matching_sources=matches))
+                if found and not matches:
+                    record['state']='check_context'
+                    record['unit_review']='unit_mismatch' if source_units else 'unit_not_in_quote'
             if target not in record['where']: record['where'].append(target)
     return list(entries.values())
 
@@ -71,4 +89,5 @@ def attach(pages):
     rows=[row for page in pages for row in page['number_review']]
     return dict(total=len(rows),unlinked=sum(r['state']=='unlinked' for r in rows),
                 check_context=sum(r['state']=='check_context' for r in rows),
-                scope="Exact numeric tokens in matched quotes only. Check units, experimental groups, dates and corrections.")
+                unit_review=sum('unit_review' in r for r in rows),
+                scope="Check explicit units in matched quotes. Axis/header units, conversions and group attribution require review.")

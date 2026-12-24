@@ -2,6 +2,39 @@
 from deck import *
 from difflib import unified_diff
 from io import BytesIO
+from collections import Counter,defaultdict
+import posixpath
+from claim_check import numbers,display_text
+
+
+def check_old_values(original,pages,touched):
+    """Find residual uses of removed values. Equal numbers can be unrelated."""
+    old=Presentation(original)
+    missing=defaultdict(list)
+    def values(pg):
+        return {loc:Counter(k for k,_ in numbers(text)) for loc,text in display_text(pg)}
+    for idx in sorted(touched):
+        current=pages[idx-1]
+        before=values(dict(slideinfo(old.slides[idx-1]),sources=current['sources'],claim=''))
+        after=values(current)
+        for loc,counts in before.items():
+            if loc in ('notes','claim'):continue
+            for key in counts-after.get(loc,Counter()):
+                missing[key].append(dict(page=idx,object=loc))
+    count=0
+    for pg in pages:
+        hits=[]
+        for number in pg['number_review']:
+            key=next(numbers(number['literal']),[None])[0]
+            if key not in missing:continue
+            hits.append(dict(literal=number['literal'],remaining=number['where'],removed_from=missing[key]))
+            number['also_removed_by_edit']=True
+            if number['state']=='quote_token':number['state']='check_context'
+        if hits:
+            pg['possible_old_values']=hits
+            pg.setdefault('issues',[]).append('Review possible old values in notes, captions or other pages. See possible_old_values.')
+            count+=len(hits)
+    return count
 
 def view(obj):
     if obj.has_chart:
@@ -13,10 +46,20 @@ def view(obj):
                     obj.crop_left,obj.crop_top,obj.crop_right,obj.crop_bottom])
     return text_of(obj)
 
+def walk(shapes):
+    for shape in shapes:
+        yield shape
+        if hasattr(shape,'shapes'):yield from walk(shape.shapes)
+
+
 def describe(sl):
     data=slideinfo(sl)
-    for shape,d in zip(sl.shapes,data['shapes']):
-        d['value']=view(shape)
+    def enrich(shapes,items,path):
+        for shape,d in zip(shapes,items):
+            d['value']=view(shape)
+            d['object_path']=path+[shape.shape_id]
+            if 'group' in d:enrich(shape.shapes,d['group'],d['object_path'])
+    enrich(sl.shapes,data['shapes'],[])
     return data
 
 def compare(before,after):
@@ -39,10 +82,46 @@ def replace_text(tf,op):
     start=tf.text.index(old)
     end=start+len(old)
     # Check against the complete field, including numbers split across runs.
-    numeric=r'[+\-−]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+\-−]?\d+)?'
+    # In 4.1-7.6, the ASCII hyphen is a separator. Preserve signs on
+    # negative measurements and on the exponent of scientific notation.
+    numeric=r'(?:(?<!\d)-|[+−])?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+\-−]?\d+)?'
     for hit in re.finditer(numeric,tf.text):
         if hit.start()<start<hit.end() or hit.start()<end<hit.end():
             raise ValueError('Partial numeric match. Supply the complete number or full field.')
+    if tf.text[start:start+1]=='-' and start and tf.text[start-1].isdigit() and not op['after'].startswith('-'):
+        raise ValueError('Keep the range separator or replace the full range')
+    if not any(c in old+op['after'] for c in '\r\n\v'):
+        for para in tf.paragraphs:
+            pos=para.text.find(old)
+            if pos<0: continue
+            # A field or explicit break is not part of the run list.
+            runs=para.runs
+            if ''.join(r.text for r in runs)!=para.text: break
+            cursor=0
+            spans=[]
+            for run in runs:
+                lo,hi=max(pos-cursor,0),min(pos+len(old)-cursor,len(run.text))
+                if hi>lo: spans.append((run,lo,hi))
+                cursor+=len(run.text)
+            if len(spans)>1:
+                def paint(run):
+                    p=run._r.find(qn('a:rPr'))
+                    if p is None: return b''
+                    p=ET.fromstring(ET.tostring(p))
+                    for key in ('dirty','smtClean','err'):p.attrib.pop(key,None)
+                    return ET.tostring(p,method='c14n') if len(p) or p.attrib else b''
+                replacement=op['after']
+                if len(replacement)!=len(old) and len({paint(run) for run,_,_ in spans})!=1:
+                    break
+                chunks=[]
+                for idx,(run,lo,hi) in enumerate(spans):
+                    n=hi-lo if idx<len(spans)-1 else len(replacement)
+                    chunks.append((run,run.text[:lo]+replacement[:n]+run.text[hi:]))
+                    replacement=replacement[n:]
+                expected=tf.text[:start]+op['after']+tf.text[end:]
+                for run,txt in chunks:run.text=txt
+                if tf.text!=expected:raise ValueError('Text changed outside intended range')
+                return
     for para in tf.paragraphs:
         for run in para.runs:
             if old in run.text and '\n' not in op['after']:
@@ -78,7 +157,9 @@ def picture_area(sl,target,iw,ih,use_frame):
 def patch_slide(sl,op):
     if not isinstance(op,dict) or type(op.get('id')) is not int or not {'op','before','after'}<=set(op):
         raise ValueError('Supply object id, operation, before and after')
-    target=next((s for s in sl.shapes if s.shape_id==op['id']),None)
+    candidates=[s for s in walk(sl.shapes) if s.shape_id==op['id']]
+    if len(candidates)>1:raise ValueError('Ambiguous shape ID within the page')
+    target=candidates[0] if candidates else None
     if target is None or not op.get('why'):
         raise ValueError('Check target id and give edit reason')
     before=view(target)
@@ -137,7 +218,10 @@ def patch_slide(sl,op):
         with Image.open(filename) as im:
             iw,ih=im.size
             im.verify()
-        x,y,w,h=picture_area(sl,target,iw,ih,op.get('area')=='frame')
+        if target._element.getparent().tag==qn('p:grpSp'):
+            # The coordinates of a group member are local to that group.
+            x,y,w,h=target.left,target.top,target.width,target.height
+        else:x,y,w,h=picture_area(sl,target,iw,ih,op.get('area')=='frame')
         scale=min(w/iw,h/ih)
         _,rid=sl.part.get_or_add_image_part(filename)
         blip.set(qn('r:embed'),rid)
@@ -180,9 +264,24 @@ def fidelity(before,after,touched,page_slide,page_notes):
     changed_pages={owners[k] for k in changed if k in owners}
     unknown=[k for k in changed if k.startswith(('ppt/slides/','ppt/notesSlides/')) and k not in owners]
     protected_changed=[k for k in changed if re.match(r'ppt/(slideMasters|slideLayouts|theme)/',k)]
+    added_note_themes=[]
+    additions={k for k in protected_changed if k not in a and k.startswith('ppt/theme/')}
+    if additions:
+        refs=defaultdict(set)
+        with zipfile.ZipFile(after) as z:
+            for path in z.namelist():
+                if not path.endswith('.rels'):continue
+                for rel in ET.fromstring(z.read(path)):
+                    target=rel.get('Target','')
+                    part=posixpath.normpath(posixpath.join(posixpath.dirname(posixpath.dirname(path)),target)).lstrip('/')
+                    if part in additions:refs[part].add(path)
+        added_note_themes=sorted(k for k,v in refs.items() if v and all(
+            owner.startswith('ppt/notesMasters/_rels/') and owner not in a for owner in v))
+        protected_changed=[k for k in protected_changed if k not in added_note_themes]
     media=[k for k in changed if k.startswith('ppt/media/')]
     return dict(changed_parts=changed,changed_slides=changed_slides,changed_notes_slides=changed_notes,
                 unknown_slide_parts=unknown,protected_changed=protected_changed,media_changed=media,
+                added_note_themes=added_note_themes,
                 changed_relationship_pages=changed_relations,
                 untouched_pages_byte_identical=sorted(set(page_slide)-set(touched)-changed_pages),
                 only_touched_changed=changed_pages<=set(touched) and not unknown)
@@ -195,6 +294,16 @@ def revise(planfile,output,skip=False):
         raise ValueError('Wrong source revision')
     p=Presentation(src)
     entries=plan['pages']
+    if plan.get('sparse') is True:
+        by_page={q['page']:q for q in entries}
+        if not entries or len(entries)!=len(by_page) or any(type(i)!=int or not 1<=i<=len(p.slides) for i in by_page):
+            raise ValueError('Supply distinct original page numbers for sparse revision')
+        original_count=len(p.slides)
+        entries=plan['pages']=[by_page.get(i,dict(page=i,role='unchanged',claim='',seconds=0,
+            sources=[dict(file=str(src),loc='slide '+str(i),supports='Unchanged original page only')],
+            uncertainty=['Unedited page. Timing and scientific interpretation not assessed.']))
+            for i in range(1,original_count+1)]
+        plan['reviewed_pages']=sorted(by_page)
     if len(entries)!=len(p.slides):
         raise ValueError('Provide one entry per original page in order')
     out=Path(output)
@@ -251,15 +360,19 @@ def revise(planfile,output,skip=False):
         page_slide[item['page']]=str(sl.part.partname).lstrip('/')
         page_notes[item['page']]=str(sl.notes_slide.part.partname).lstrip('/') if sl.has_notes_slide else None
         last={op['id']:op for op in item['edits']}
-        for shape in sl.shapes:
+        for shape in walk(sl.shapes):
             op=last.get(shape.shape_id)
             if op and op['new']!=view(shape):
                 raise ValueError('Object changed during save: '+str(shape.shape_id))
     number_summary=attach_numbers(index)
+    number_summary['possible_old_values']=check_old_values(src,index,expected)
+    number_summary['check_context']=sum(n['state']=='check_context' for pg in index for n in pg['number_review'])
     write(out/'pages.json',index)
     write(out/'plan.json',plan)
     unexpected=[c['page'] for c in changes if c['changed'] and c['page'] not in expected]
     flags=[]
+    if plan.get('sparse') and len(plan['reviewed_pages'])<len(index):
+        flags.append('Sparse revision. Timing for unedited pages is unknown, not zero.')
     if rejected:
         flags.append('Rejected edits: '+', '.join(str(r['page']) for r in rejected))
     if unexpected:
@@ -267,7 +380,9 @@ def revise(planfile,output,skip=False):
     if any(not c['changed'] and c['page'] in expected for c in changes):
         flags.append('Intended edit did not change the audited page')
     fid=fidelity(src,f,expected,page_slide,{k:v for k,v in page_notes.items() if v})
-    if protected(src)!=protected(f) or fid['protected_changed']:
+    original_styles=protected(src)
+    final_styles=protected(f)
+    if any(final_styles.get(k)!=v for k,v in original_styles.items()) or fid['protected_changed']:
         flags.append('Master/layout/theme changed')
     if not fid['only_touched_changed']:
         flags.append('Untouched slide part changed')
