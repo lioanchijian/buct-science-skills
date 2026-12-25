@@ -3,7 +3,7 @@ import csv, io, json, sys, re, hashlib, unicodedata, shutil
 from pathlib import Path
 from decimal import Decimal as D, localcontext, Inexact, InvalidOperation
 from collections import Counter, defaultdict
-from storage import check_rule,repair,relations,code_spelling,decode_text,source_rank,uncertainty_parts
+from storage import check_rule,repair,relations,code_spelling,decode_text,representative,uncertainty_parts,repair_half
 
 def convert(v, scale, offset):
     with localcontext() as ctx:
@@ -136,6 +136,7 @@ def assess(r, rules):
         raise ValueError("declare plusminus center or hold for a mapped uncertainty: "+r["metric"])
     r["rule_ref"] = m.get("ref", "metrics/" + r["metric"])
     s,unit,steps,blocked=repair(r["value"],r["unit"],m)
+    spread,half_blocked=repair_half(r,unit,m,steps)
     r.update(parsed_value=s,parsed_unit=unit,repair_ref=m.get('repair',{}).get('ref','') if steps else '',
              repairs=json.dumps(steps,ensure_ascii=False,separators=(',',':')))
     u = token(unit)
@@ -195,8 +196,8 @@ def assess(r, rules):
                     r["normalized"] = str(v)
                     if code: flags.append(code)
     if r.get("half_column") and not flags:
-        spread=r["half_value"].strip()
         if half_src is not None: flags.append("ambiguous_half")
+        elif half_blocked:flags.append("invalid_half")
         elif not spread or spread in m.get("codes",{}): flags.append("missing_half")
         else:
             try:
@@ -255,7 +256,8 @@ def run(src, config, out):
     with io.StringIO(text, newline="") as f:
         reader = csv.DictReader(f, strict=True)
         optional=["half_column","half_value","half_kind","half_ref"]
-        if reader.fieldnames==fields+optional: fields+=optional
+        if reader.fieldnames in (fields+optional,fields+optional+['source_id']): fields+=optional
+        if reader.fieldnames==fields+['source_id']:fields.append('source_id')
         if reader.fieldnames != fields:
             raise ValueError("expected " + ",".join(fields))
         for r in reader:
@@ -280,14 +282,14 @@ def run(src, config, out):
         identities={(D(r["candidate"]), D(r["uncertainty_half"]) if r["uncertainty_half"] else None,
                      r.get("half_kind","")) for r in valid}
         if len(g) > 1:
-            anchor = min(valid or g, key=lambda r: source_rank(r["source"]))["source"]
+            anchor = min(valid or g, key=representative)["source"]
             for r in g:
                 r["link"] = anchor
         if len(identities) > 1:
             for r in valid:
                 r["action"] = "conflict"
         elif valid:
-            first = min(valid, key=lambda r: source_rank(r["source"]))
+            first = min(valid, key=representative)
             first.update(action="keep", clean=first["candidate"])
             for r in valid:
                 if r is not first:

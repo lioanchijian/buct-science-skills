@@ -15,8 +15,10 @@ description: 从科研表格或 SQLite 出发，按工单生成可编辑科研�
 ## 选择图形并实际执行
 - 两个连续变量用点图。若有调节变量，按类别分色及分形，分层检查方向变化。重叠严重则用分面、蜂群或密度图并保留点数对照。独立横截面数据不连线。有序时间且同一对象、间隔已核实才连线，缺测处断开。无序类别不用饼图或折线。
 - 分布比较优先全量 ECDF，明确同值右连续。区间比较可用中位数与四分位数，说明分位数算法、每组 n，不能冒充均值置信区间。有明确统计要求按指定方法重算，标明 SD、SE、CI 水平、重复单位、检验与校正。缺乏独立性或检验依据不加星。要求柱图时从 0 起，若用对数轴先核对非正值并注明变换。不要借双轴影射相关。
-- 按 README.md 建立本案 plot.json。S=/skills/weekly-skill。在工作目录执行 python -B "$S/draw.py" 原表路径 plot.json 新图目录，再执行 python -B "$S/verify.py" 原表路径 新图目录。每张图按自己的变量口径运行。内置散点、折线、ECDF、区间、条形、箱线、直方图和相关热图共八类图：kind=bar 用 stat（mean/median/sum/count，默认 mean）与 error（sd/se/ci95/none，均值默认 sd，其余默认 none）；kind=box 按含端点线性插值四分位画箱与 1.5 IQR 须，逐点叠加原始观测，outliers 只记越界行号；kind=hist 用 bins（正整数或 numpy 规则名，默认 auto）与 density；kind=heatmap 在 variables 列 Pearson 或 Spearman 成对完整相关，逐格标注 r 与成对 n，少于 3 对或无变异直接报错。工单要求其他类型（如回归置信带、生存曲线）时，编写并执行本案脚本实现，逐系列保存源行、聚合公式和实际 artist 数据。不要为适配组件改变任务。分面共用刻度及色标。保留实际运行脚本和配置。
+- 按 README.md 建立本案 plot.json。S=/skills/weekly-skill。在工作目录执行 python -B "$S/draw.py" 原表路径 plot.json 新图目录，再执行 python -B "$S/verify.py" 原表路径 新图目录 plot.json。每张图按自己的变量口径运行。内置散点、折线、ECDF、区间、条形、箱线、直方图和相关热图共八类图：kind=bar 用 stat（mean/median/sum/count，默认 mean）与 error（sd/se/ci95/none，均值默认 sd，其余默认 none）；kind=box 按含端点线性插值四分位画箱与 1.5 IQR 须，逐点叠加原始观测，outliers 只记越界行号；kind=hist 用 bins（正整数或 numpy 规则名，默认 auto）与 density；kind=heatmap 在 variables 列 Pearson 或 Spearman 成对完整相关，逐格标注 r 与成对 n，少于 3 对或无变异直接报错。工单要求其他类型（如回归置信带、生存曲线）时，编写并执行本案脚本实现，逐系列保存源行、聚合公式和实际 artist 数据。不要为适配组件改变任务。分面共用刻度及色标。保留实际运行脚本和配置。
 - 若需要统计/数据库查询/表格，先独立输出可复算数值与 SQL，核对再作图。类别编码以字典为准。分析目的、至少一个被舍弃图型及其风险、预处理对结论的影响写入方法说明。结果给出可复查的具体差值、方向及单位，检查分层或极值敏感性，描述观察关联，不作超出设计的推断。
+
+按工单设置 caption_language 为 zh、en 或 both。单图至多八组，按最终字号决定是否分面。按允许名单配置 font_fallbacks。计数柱用 count_label 标数量，避免沿用测量单位。检查每组是否可见、图例样本量与颜色是否逐项对应。
 
 ## 交付前核验
 
@@ -32,6 +34,8 @@ description: 从科研表格或 SQLite 出发，按工单生成可编辑科研�
 
 把准备交付的真实内容写入 /app/work/final.json（保留原始 case_id 与全部原 output_contract 字段），再用下面的命令生成 result.json，核对必填键、嵌套字段、类型、枚举和每个文件是否存在且可读：
 
-    python -B "$S/deliver.py" /input/case.json /app/work/final.json /app/output 实际交付文件名…
+先将清单内的附件按最终相对路径放入 /app/work/handoff，保持 /app/output 为空。
+
+    python -B "$S/deliver.py" /input/case.json /app/work/final.json /app/output --from /app/work/handoff 实际交付文件名…
 
 命令只做契约与文件核对，科学含义、自由文本要求和图表内容仍需按上文逐条复查；未通过时保留原因，修正后换新目录重跑。

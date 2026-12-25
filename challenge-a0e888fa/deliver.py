@@ -1,5 +1,6 @@
 """Check a real case, the proposed result and the files named on the command line."""
 import json, math, os, re, sys, tempfile, zipfile
+import argparse,fnmatch,shutil
 from pathlib import Path, PureWindowsPath
 from xml.etree import ElementTree as ET
 
@@ -145,6 +146,40 @@ def standard_schema(rule):
     return out
 
 
+def pattern(name,rule):
+    """Component globs. A single star cannot accidentally admit nested files."""
+    def parts(path,mask):
+        if not mask:return not path
+        if mask[0]=='**':
+            return parts(path,mask[1:]) or bool(path and parts(path[1:],mask))
+        return bool(path and fnmatch.fnmatchcase(path[0],mask[0]) and parts(path[1:],mask[1:]))
+    return parts(name.split('/'),rule.split('/'))
+
+
+def inventory(folder,contract,files):
+    if not isinstance(contract,dict):return
+    allowed=contract.get('allowed_files') or []
+    required=contract.get('required_files') or []
+    if not allowed and not required:return
+    for names in (allowed,required):
+        require(isinstance(names,list) and all(isinstance(v,str) and v and not PureWindowsPath(v).anchor
+                and '..' not in PureWindowsPath(v).parts for v in names),'review file list syntax')
+    present={'result.json'}
+    for p in folder.rglob('*'):
+        require(not p.is_symlink(),'do not deliver links')
+        if p.is_file():present.add(p.relative_to(folder).as_posix())
+    if allowed:
+        unexpected=[n for n in present-{'result.json'} if not any(pattern(n,p) for p in allowed)]
+        require(not unexpected,'unexpected files '+str(sorted(unexpected)))
+    for p in required:
+        matches=[n for n in present if pattern(n,p)]
+        require(matches,'missing required file '+p)
+        for n in matches:
+            if n!='result.json':check_file(folder,n)
+    for n in present-{'result.json'}:
+        if n not in files:check_file(folder,n)
+
+
 def finish(case,draft,folder,files):
     draft_text=Path(draft).read_text(encoding='utf-8-sig')
     case=read(case)
@@ -164,6 +199,7 @@ def finish(case,draft,folder,files):
         else: jsonschema.validate(doc,schema)
     resolved=[check_file(root,f) for f in files]
     require(len(set(resolved))==len(files),'list distinct deliverables relative to output')
+    inventory(root,contract,files)
     fd,temp=tempfile.mkstemp(prefix='.result-',suffix='.tmp',dir=root)
     try:
         with os.fdopen(fd,'w',encoding='utf8',newline='') as f:
@@ -175,6 +211,41 @@ def finish(case,draft,folder,files):
     return doc
 
 
+def collect(case,draft,folder,files,source):
+    """Export selected artifacts only. Validate before populating a clean destination."""
+    root=Path(source).resolve(strict=True)
+    output=Path(folder).resolve()
+    require(root!=output and root not in output.parents and output not in root.parents,'keep work and output separate')
+    require(not output.exists() or (output.is_dir() and not any(output.iterdir())),'use a fresh output directory')
+    require(len(set(files))==len(files),'duplicate file')
+    output.parent.mkdir(exist_ok=True,parents=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        stage=Path(tmp)
+        for name in files:
+            require(name==Path(name).as_posix() and '\\' not in name and name!='result.json','use relative file names with /')
+            path=check_file(root,name)
+            require((root/name)==path and not (root/name).is_symlink(),'no linked artifacts')
+            dest=stage/name
+            dest.parent.mkdir(parents=True,exist_ok=True)
+            with dest.open('xb') as f:f.write(path.read_bytes())
+        result=finish(case,draft,stage,files)
+        output.mkdir(exist_ok=True)
+        require(not any(output.iterdir()),'output changed during checks')
+        for name in [*files,'result.json']:
+            dest=output/name
+            dest.parent.mkdir(parents=True,exist_ok=True)
+            with dest.open('xb') as f:
+                with (stage/name).open('rb') as readback:shutil.copyfileobj(readback,f)
+        return result
+
+
 if __name__=='__main__':
-    if len(sys.argv)<4: raise SystemExit('deliver.py CASE.json DRAFT.json OUTPUT [FILE ...]')
-    finish(*sys.argv[1:4],sys.argv[4:])
+    parser=argparse.ArgumentParser(description='Validate a draft, its output contract and the final file list')
+    parser.add_argument('case')
+    parser.add_argument('draft')
+    parser.add_argument('output')
+    parser.add_argument('files',nargs='*')
+    parser.add_argument('--from',dest='source',help='Collect only the named artifacts from a separate working folder')
+    args=parser.parse_intermixed_args()
+    if args.source:collect(args.case,args.draft,args.output,args.files,args.source)
+    else:finish(args.case,args.draft,args.output,args.files)

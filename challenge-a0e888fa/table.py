@@ -152,6 +152,7 @@ def extract(src, layout, out):
         w = csv.writer(dst)
         separate=any("half_column" in m for m in layout["measurements"])
         columns=["half_column","half_value","half_kind","half_ref"] if separate else []
+        if "id" in layout:columns.append("source_id")
         w.writerow(["source", "key", "metric", "value", "unit"]+columns)
         for n, r in enumerate(records(src, layout), 1):
             raw = [scalar(r[k]) for k in layout["keys"]]
@@ -180,7 +181,9 @@ def extract(src, layout, out):
                     detail=dict(half_column=h,half_value=scalar(r[h]),half_kind=spec["half_kind"],
                                 half_ref=spec["half_ref"],half_null=r[h] is None)
                 if isinstance(r,SQLiteRow): detail['sqlite']=r.provenance
+                if 'id' in layout:detail['source_id']=scalar(r[layout['id']])
                 w.writerow([loc, key, metric, scalar(r[col]), unit]+[detail.get(k,"") for k in columns])
+                detail.pop('source_id',None)
                 chain.write(
                     json.dumps(
                         dict(
@@ -203,6 +206,7 @@ def process(src, config, out):
     from verify import verify
     config_hash=digest(config)
     cfg = config_json(config)
+    if cfg.get('review_required'):raise ValueError('Review field mappings and measurement dictionary before running')
     layout = cfg["layout"]
     out.mkdir(parents=True, exist_ok=False)
     src_hash = digest(src)
@@ -240,5 +244,45 @@ def process(src, config, out):
     verify(out)
 
 
+def inspect_table(src,dest,encoding=None,delimiter=None):
+    """Create a review-only draft for a delimited source, without guessing significance or units."""
+    from storage import INVISIBLE
+    text,codec=decode_text(src,encoding)
+    sep=delimiter or ('\t' if src.suffix.lower()=='.tsv' else ',')
+    reader=csv.reader(io.StringIO(text,newline=''),delimiter=sep,strict=True)
+    names=next(reader,[])
+    if not names or any(not k.strip() for k in names) or len(names)!=len(set(names)):
+        raise ValueError('Expected unique non-empty column names')
+    stats=[dict(column=k,blank=0,examples=[],invisible_cells=0,first_affected_records=[],
+                header_invisible=any(ord(c) in INVISIBLE for c in k)) for k in names]
+    n=0
+    for n,row in enumerate(reader,1):
+        if len(row)!=len(names):raise ValueError('Uneven row '+str(n))
+        for col,value in zip(stats,row):
+            if not value.strip():col['blank']+=1
+            elif len(col['examples'])<3 and value not in col['examples']:col['examples'].append(value)
+            if any(ord(c) in INVISIBLE for c in value):
+                col['invisible_cells']+=1
+                if len(col['first_affected_records'])<5:col['first_affected_records'].append(n)
+    draft=dict(review_required=True,inspection=dict(records=n,sha256=digest(src),columns=stats),
+               layout=dict(table=src.name,encoding=codec,delimiter=sep,keys=[],measurements=[]),metrics={})
+    with dest.open('x',encoding='utf8') as f:json.dump(draft,f,ensure_ascii=False,indent=2)
+    return draft
+
+
 if __name__ == "__main__":
-    process(*map(Path, sys.argv[1:]))
+    import argparse
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('source',type=Path)
+    parser.add_argument('rules',type=Path,nargs='?')
+    parser.add_argument('output',type=Path,nargs='?')
+    parser.add_argument('--init',type=Path,help='Write a review-only CSV/TSV plan to a new file')
+    parser.add_argument('--encoding')
+    parser.add_argument('--delimiter')
+    args=parser.parse_args()
+    if args.init and not args.rules:
+        result=inspect_table(args.source,args.init,args.encoding,args.delimiter)
+        print('Review required:',result['inspection']['records'],'records')
+    elif args.output and not (args.init or args.encoding or args.delimiter):
+        process(args.source,args.rules,args.output)
+    else:parser.error('Use SOURCE RULES OUTPUT, or SOURCE --init DRAFT.json')

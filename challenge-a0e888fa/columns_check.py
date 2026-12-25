@@ -112,7 +112,43 @@ def paired_sentinels(d):
     print("PASS inline/split sentinel parity, true zero, affine units, tampered count rejected")
 
 
+def stable_source(d):
+    from table import inspect_table
+    raw=d/'readings.csv'
+    spec=d/'plan.json'
+    cfg=dict(layout=dict(table='Example',id='sid',keys=['k'],measurements=[
+        dict(value='v',metric='pressure',unit='Pa',half_column='sd',half_kind='SD',half_ref='Appendix A')]),
+        metrics=dict(pressure=dict(target='Pa',units={'Pa':[1,0]},plusminus='center',
+            numeric_codes=True,codes={'-999':'sentinel'},missing_labels=['sentinel'],
+            repair=dict(ref='Appendix A, numbers only',zero_width=True,width=True,group=',',
+                        powers=True,footnotes=['†']))))
+    spec.write_text(json.dumps(cfg),encoding='utf8')
+    data=[['B','0\u200b1','1,000','0'],['A','0\u200b1','1\u200b000','０'],
+          ['C','02','2','-9.99 × 10²'],['D','03','3','-999†'],['E','04','4','−９９９']]
+    for reverse in (False,True):
+        with raw.open('w',encoding='utf8',newline='') as f:
+            w=csv.writer(f)
+            w.writerow(['sid','k','v','sd'])
+            w.writerows(data[::-1] if reverse else data)
+        if not reverse:
+            draft=d/'draft.json'
+            view=inspect_table(raw,draft)
+            assert view['inspection']['columns'][2]['first_affected_records']==[2]
+            try:process(raw,draft,d/'unreviewed')
+            except ValueError as e:assert 'Review field' in str(e)
+            else:raise AssertionError('draft accepted')
+        run=d/('reverse' if reverse else 'forward')
+        process(raw,spec,run)
+        rows=load(run/'audit/ledger.csv')
+        assert [r['source_id'] for r in rows if r['action']=='keep']==['A']
+        winner=next(r for r in rows if r['source_id']=='A')
+        assert json.loads(winner['key'])==['0\u200b1'] and winner['uncertainty_half']=='0'
+        assert sum(r['qc']=='missing_half' for r in rows)==3
+    print('PASS order-stable source, review gate, invisible text preserved in keys, repaired SD codes')
+
+
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as root:
         exercise(Path(root))
         paired_sentinels(Path(root))
+        stable_source(Path(root))

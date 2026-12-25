@@ -33,11 +33,22 @@ def review(path, marks):
     nodes={e.get("id"):e for e in ids}
     require(len(nodes)==len(ids), "ambiguous SVG IDs")
     parents={child:parent for parent in root.iter() for child in parent}
+    def visible(node):
+        style={k.strip():v.strip() for k,v in (item.split(':',1) for item in node.get('style','').split(';') if ':' in item)}
+        for k in ('opacity','stroke-opacity'):
+            opacity=style.get(k,node.get(k,'1'))
+            require(float(opacity.rstrip('%'))>0,'invisible series or legend')
+        require(style.get('visibility',node.get('visibility')) not in ('hidden','collapse') and
+                style.get('display',node.get('display'))!='none','hidden SVG content')
+    def stroke(node):
+        style={k.strip():v.strip() for k,v in (item.split(':',1) for item in node.get('style','').split(';') if ':' in item)}
+        return style.get('stroke',node.get('stroke','')).lower()
     checked=set()
     def fixed_geometry(node):
         # Matplotlib writes untransformed page coordinates for these specific objects.
         # An editor can move a series without changing any individual x or y attribute.
         while node is not None and node not in checked:
+            visible(node)
             style=node.get("style","").lower().replace(" ","")
             require(not node.get("transform") and "transform:" not in style,
                     "unexpected transform on data or plot window")
@@ -62,6 +73,18 @@ def review(path, marks):
     y0,y1=marks["ylim"]
     require(marks["axes"]=="linear" and left<right and top<bottom and x0<x1 and y0<y1,"axis bounds")
     kind=marks["kind"]
+    legend=nodes.get('legend_1')
+    if marks.get('legend_expected') or legend is not None:
+        require(legend is not None,'missing legend')
+        for obj in legend.iter():visible(obj)
+        texts=[' '.join(''.join(t.itertext()).split()) for t in legend.iter(SVG+'text')]
+        expected=[' '.join((str(s['group'])+' (n='+str(len(s['source_indices']))+')').split()) for s in marks['series']]
+        require(texts==expected,'legend group or sample size mismatch')
+        handles=[item for item in legend if item.get('id','').startswith('line2d_')]
+        require(len(handles)==len(expected),'legend handle count')
+        for h,s in zip(handles,marks['series']):
+            colors=[stroke(item) for item in h.iter() if stroke(item)]
+            require(colors and all(v==s['color'].lower() for v in colors),'legend stroke does not match series')
     def project(x,y):
         return left+(x-x0)*(right-left)/(x1-x0),bottom-(y-y0)*(bottom-top)/(y1-y0)
     def uses(g):
@@ -74,6 +97,9 @@ def review(path, marks):
         require(all(left-1e-5<=x<=right+1e-5 and top-1e-5<=y<=bottom+1e-5 for x,y in points),"outside axes")
         if kind in ("line","scatter"):
             close(uses(group),points)
+            for marker in group.iter(SVG+'use'):
+                ref=marker.get('{http://www.w3.org/1999/xlink}href',marker.get('href',''))[1:]
+                require(stroke(nodes[ref]) in ('',s['color'].lower()),'marker definition stroke mismatch')
             require(all(s["color"].lower() in e.get("style","").lower() for e in group.iter(SVG+"use")),
                     "marker color")
         if kind=="interval":

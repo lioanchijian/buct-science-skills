@@ -27,6 +27,14 @@
 | demo/audit/clean.csv | 每个可用键和指标保留一个值，适合回连，隔离项不在此表 |
 | demo/audit/quality.json | 总体和各指标的计数、空白率、变更数、冲突组、运行环境及文件摘要 |
 
+## 检查新表
+
+    python -B table.py readings.csv --init draft.json
+
+仅对 CSV 或 TSV 建立审阅草稿，按需指定 `--encoding`、`--delimiter`。在工作区检查 inspection 中的示例、空白计数、不可见字符及其记录号。草稿含原始样本，不要公开。查明业务键、稳定来源 ID、单位、量程和缺失码后，另存正式文件，只保留已核准的 layout 和 metrics 等规则。带有 `review_required: true` 的草稿会被拒绝。
+
+有明确出处时可在 repair 中设置 `"zero_width":true`，仅清除数值和单位里的 U+200B、U+200C、U+200D 与 U+FEFF，键与来源 ID 保留原文。字典指定的全角、千位分隔、乘十的幂和尾注规则同时用于内嵌与分列半宽。区分合法的零、未检出和特殊缺失码。检查 ledger.csv 的 source_id、repairs、link 和 uncertainty_half。
+
 ## 换成自己的字典
 
 故障示例用 python -B table.py faults.csv faults.json batch，再用 python -B verify.py batch 和 python -B faultcheck.py 核对。24 行各含 4 格，手工标注有 73 个可用值、14 个隔离、7 个等值重复、2 个冲突。每个位置都核对动作、规范值和目标单位。
@@ -35,7 +43,7 @@ repair 以明确出处 ref 为前提。width 处理全角英数与常见单位�
 
 plusminus 声明后，原文形如 12.3 ± 0.5 或 12.3 +/- 0.5 的区间被单独识别。hold 验证两段后标记 uncertainty 并保留原串；center 按工单取中心值入账，半宽乘单位倍率的绝对值记入 ledger 的 uncertainty_half 列。两段都须是合法数值且半宽非负，畸形区间记 parse_error；未声明 plusminus 时仍按解析失败处理。
 
-仅当同一业务键和指标下，中心值和半宽换算后均相同，才允许合并。缺失半宽与零半宽分别处理。按原行查看 records.csv 的 __uncertainty_half，按来源定位回查 ledger.csv。有效等值组中，代表格与 link 目标按来源定位的稳定排序选取，不随 CSV 行序变化；clean.csv 仍按输入顺序列出保留格。relations 在去重前同时比较同一行内可用的两个测量列，按 id、ref、left、op、right 指定规则。op 支持 <、<=、==、>=、>。两列不能直接比较时记录 unavailable，违例默认隔离这两格。hold 可设为 left、right 或 both，table 可限定来源表。不要按观察结果猜测单位、量级或对调端点。
+仅当同一业务键和指标下，中心值和半宽换算后均相同，才允许合并。缺失半宽与零半宽分别处理。按原行查看 records.csv 的 __uncertainty_half，按来源定位回查 ledger.csv。有效等值组中，若配置了稳定且唯一的 layout.id，代表格按其原文排序选取，倒序不变。同号或缺号时按来源位置排序，换序后需重新核对。clean.csv 仍按输入顺序列出保留格。relations 在去重前同时比较同一行内可用的两个测量列，按 id、ref、left、op、right 指定规则。op 支持 <、<=、==、>=、>。两列不能直接比较时记录 unavailable，违例默认隔离这两格。hold 可设为 left、right 或 both，table 可限定来源表。不要按观察结果猜测单位、量级或对调端点。
 
 复制 wide.json 并按数据字典重写配置。layout.table 用稳定表名，keys 包含能区分观察的所有字段，id 是用于定位的原记录编号列。记录序号从 1 开始，指解析后的逻辑记录。aliases 只做确切匹配。每个 measurements 项提供 value 列以及 metric 和 unit。常量用 metric、unit，随行变化用 metric_column、unit_column。源单位缺报时切勿按常见量纲推测。
 
@@ -83,3 +91,11 @@ keep、duplicate、hold、conflict 四类动作互斥。问题按原因分别计
 对 table.py 生成的目录运行 python -B demo/verify.py demo。程序从 source.snapshot 按已声明布局重新逐行比对原值、键、单位、记录号、JSON 空值、清洗结果和原因清单。另用有理数核对换算、删失阈值、边界和去重，用反向操作链核对修复前字符串。读回计数后再次生成质量报告核对。只运行 python -B demo/verify.py demo/audit 时检查范围是展开后的数值格。复核与清洗共用格式解析和允许的修复函数，最终仍要检查规则的科学依据。若需重新执行，保持输入文件名或显式指定 layout.table，使用 demo/table.py、demo/source.snapshot 与 demo/audit/rules.json，输出到新位置。
 
 删失数值的界限和方向在目标尺度单列记录。若倍率为负，不等号也反向。未声明含义的限值、未知单位和歧义符号不产生可用测量。JSON null 和 CSV 空白均作为缺报处理，JSON null 可由谱系中的 null 标志区分。原表空白行、缺列和不等宽行会报错，需要先核对原件再转换。
+
+## 按清单交付
+
+将最终附件按相对路径整理到工作目录 handoff，输出目录应为空。把保留 case_id 和工单全部必需字段的 JSON 草稿放在 handoff 外。把以下示例文件名替换为工单要求的完整清单。
+
+    python -B deliver.py /input/case.json /app/work/final.json /app/output --from /app/work/handoff FILE1 FILE2
+
+程序先在临时目录核对草稿、文件和工单中的约束，再按清单复制并写出 result.json。工作区内其余文件不会随同复制。交付后按最终相对路径重新打开报告和引用的图。

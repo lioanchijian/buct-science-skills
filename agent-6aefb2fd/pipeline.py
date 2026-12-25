@@ -1,5 +1,5 @@
 """File-based stages with integrity checks, independent SQL reconciliation and safe replay."""
-import csv, json, sqlite3, sys, uuid, platform
+import csv, json, sqlite3, uuid, platform
 from collections import Counter
 from pathlib import Path
 from statistics import mean, median, stdev
@@ -195,19 +195,18 @@ def report_data(raw, cleaned, analysis, fig, c):
     text+=strata.explain(stratified,fmt)
     if c.get("x"):
         text+=["", "Predictor "+c["xlabel"]+". Slopes use response units per predictor unit."]
-    if len(summaries)>1:
+    if len(summaries)>1 and 'welch' not in c:
         first,second=summaries[:2]
         text+=["",f"Observed mean difference ({first['group']} minus {second['group']}) = "
-               f"{fmt(first['mean']-second['mean'])} in response units. No hypothesis test is implied."]
+               f"{fmt(first['mean']-second['mean'])} in response units."]
     if c.get("kind", "scatter" if c.get("x") else "interval") in ("bar", "box", "hist"):
-        role = {"bar": "grouped bars", "box": "box plots with observations", "hist": "histograms"}
+        role = {"bar": "grouped bars", "box": ("box plots with observations" if c.get("points",True) else "box plots without the individual observation overlay"), "hist": "histograms"}
         text += ["", "Figure type: " + role[c["kind"]] + "; summary statistics match the table above."]
     text += [
         "",
         "![Measured data](../04_plot/figure.png)",
         "",
         (fig / "caption.txt").read_text(encoding="utf8"),
-        "Descriptive results only. No randomization, independence or causality assumed. Inspect the exclusion log for selection effects.",
     ]
     evidence = dict(
             input=info,
@@ -223,7 +222,10 @@ def report_data(raw, cleaned, analysis, fig, c):
                                                  "sql_count_mean_range_variance", "figure_summary",
                                                  "group_count"]),
         )
-    return "\n".join(text) + "\n", evidence
+    from reporting import report as compose
+    sql = load(analysis / "sql_review.json")
+    evidence['sql_check'] = {'passed': sql['variance_check']=='passed'}
+    return compose(c, evidence, text, (fig / 'caption.txt').read_text(encoding='utf8'), fmt)
 
 
 def report(raw, cleaned, analysis, fig, c, out):
@@ -239,7 +241,7 @@ def run(src, cfg, root):
     if signature.exists() and load(signature).get("config") != cfg_hash:
         raise ValueError("configuration changed: use a new output root")
     modules=("pipeline.py","draw.py","source.py","svg_review.py","charts.py","lookup.py","verify.py",
-             "printproof.py","heatcheck.py","strata.py")
+             "printproof.py","heatcheck.py","strata.py","publication.py","reporting.py")
     code = {k: sha(Path(__file__).with_name(k)) for k in modules}
     mirror=cfg.parent/c["mirror"]["path"] if c.get("mirror") else None
     lookup=cfg.parent/c["lookup"]["path"] if c.get("lookup") else None
@@ -256,6 +258,9 @@ def run(src, cfg, root):
         mirror=fingerprint(mirror,c["mirror"]) if mirror else None,
         lookup=fingerprint(lookup,c["lookup"]) if lookup else None,
     )
+    if "welch" in c:
+        import scipy
+        identity["scipy"] = scipy.__version__
     root.mkdir(parents=True, exist_ok=True)
     if signature.exists() and load(signature) != identity:
         raise ValueError("input, rule, environment or code changed: use a new output root")
@@ -328,4 +333,10 @@ def run(src, cfg, root):
 
 
 if __name__ == "__main__":
-    run(*map(Path, sys.argv[1:]))
+    import argparse
+    parser=argparse.ArgumentParser(description="Build and verify a reproducible analysis with five recoverable stages.")
+    parser.add_argument("source",type=Path,help="CSV, TSV or SQLite snapshot")
+    parser.add_argument("config",type=Path,help="JSON analysis specification")
+    parser.add_argument("output",type=Path,help="new run directory or matching checkpoints")
+    args=parser.parse_args()
+    run(args.source,args.config,args.output)

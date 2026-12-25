@@ -24,8 +24,18 @@ def example(root,fonts):
     bmp.save(root/'before.png')
     def save():
         (root/'plan.json').write_text(json.dumps(p,indent=2,ensure_ascii=False),encoding='utf8')
+    p['review_crops']=True
     save()
     result=run(root/'plan.json',root/'png')
+    for row in result['versions']['dual']['labels']:
+        assert row['review']['changed_pixels'] and (root/'png'/row['review']['file']).is_file()
+    Image.new('RGB',bmp.size,'white').save(root/'clean.png')
+    mask=Image.new('L',bmp.size)
+    for item in p['labels']:mask.paste(255,box(item['erase'],*bmp.size))
+    mask.save(root/'mask.png')
+    (root/'plate.json').write_text(json.dumps(dict(p,clean='clean.png',mask='mask.png',feather_px=2)),encoding='utf8')
+    feather=run(root/'plate.json',root/'feather')
+    assert feather['versions']['dual']['outside_changed_pixels']==0
     assert result['versions']['dual']['outside_changed_pixels']==0
     assert all(l['deleted'] or l['drawn']==l['expected'] for l in result['versions']['dual']['labels'])
     assert len(result['versions']['dual']['labels'][0]['lines'])>=3
@@ -75,10 +85,20 @@ def example(root,fonts):
     edited=ET.parse(root/'svgnested/dual.svg').getroot()
     assert edited.find('.//*[@id="layer1"]/*[@id="a"]') is not None
     (root/'nested.svg').write_text(f'<svg xmlns="{NS}" viewBox="0 0 780 180"><g id="layer1" transform="translate(4,0)"><text id="a">TEMP</text><text id="b">OD</text><text id="del">obsolete</text></g></svg>',encoding='utf8')
-    try: run(root/'plan.json',root/'svgnested-bad')
-    except ValueError as exc: assert 'transform' in str(exc)
-    else: raise AssertionError('transformed ancestor accepted')
-    print('PASS nested plain-group text targets accepted and transformed ancestors rejected')
+    shifted=run(root/'plan.json',root/'shifted')
+    assert shifted['versions']['dual']['labels'][0]['original_to_canvas'][4]==4
+    s=(root/'nested.svg').read_text('utf8')
+    (root/'nested.svg').write_text(s.replace('0 0 780 180','15 -21 390 90').replace('translate(4,0)','translate(8,3) scale(0.5)'),encoding='utf8')
+    moved=run(root/'plan.json',root/'rescaled')
+    assert moved['versions']['english']['labels'][0]['original_to_canvas']==(1,0,0,1,-14,48)
+    (root/'nested.svg').write_text(s.replace('viewBox="0 0 780 180"','width="780px" height="180"').replace('translate(4,0)','rotate(90)'),encoding='utf8')
+    try:run(root/'plan.json',root/'rotated')
+    except ValueError as exc:assert 'horizontal' in str(exc)
+    else:raise AssertionError('Implicit text rotation')
+    for item in p['labels']:item['horizontal']=True
+    save()
+    run(root/'plan.json',root/'authorized')
+    print('PASS nested transforms, nonzero viewBox, rotation guard, pixel dimensions, masked compositing and visual proofs')
     p['protect'].append([0,0,340,178])
     try: solve(p,FontSet(p['fonts']),['en'])
     except ValueError as e: assert 'cannot fit' in str(e)

@@ -30,7 +30,8 @@ def decode_text(path, encoding=None):
 WIDE = {ord(s)+0xFEE0:ord(s) for s in
         '0123456789+-.,%/<>^=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'}
 POWER = str.maketrans('⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹', '+-0123456789')
-OPTIONS = {'ref','width','group','powers','footnotes','embedded_units','allow_embedded_only',
+INVISIBLE = dict.fromkeys(map(ord,'\u200b\u200c\u200d\ufeff'))
+OPTIONS = {'ref','width','zero_width','group','powers','footnotes','embedded_units','allow_embedded_only',
            'unit_recode','value_recode','unit_aliases','value_aliases'}
 
 
@@ -46,7 +47,7 @@ def check_rule(m):
         raise ValueError('cite the work order for every storage repair')
     if set(spec)-OPTIONS:
         raise ValueError('unknown repair options '+str(set(spec)-OPTIONS))
-    for key in ('width','powers','allow_embedded_only'):
+    for key in ('width','zero_width','powers','allow_embedded_only'):
         if key in spec and type(spec[key]) is not bool:
             raise ValueError('expected Boolean '+key)
     if 'group' in spec:
@@ -81,6 +82,8 @@ def check_rule(m):
 
 def repair_unit(unit,spec,units,step):
     """Light spelling repairs that never change which unit is meant."""
+    if spec.get('zero_width'):
+        unit=step('unit','zero_width',unit,unit.translate(INVISIBLE).strip())
     if spec.get('width'):
         unit=step('unit','width',unit,unit.translate(WIDE))
     if unit_key(unit) not in units and spec.get('unit_recode'):
@@ -94,6 +97,14 @@ def repair_unit(unit,spec,units,step):
     if unit in spec.get('unit_aliases',{}):
         unit=step('unit','alias',unit,spec['unit_aliases'][unit])
     return unit
+
+
+def representative(row):
+    loc=row['source']
+    sid=row.get('source_id','')
+    if sid.strip():
+        return (0,sid,row['value'],row['unit'],row.get('half_value',''),source_rank(loc))
+    return (1,source_rank(loc))
 
 
 def source_rank(loc):
@@ -163,6 +174,8 @@ def repair(raw,raw_unit,m):
     if not text or text in m.get('codes',{}):
         unit=repair_unit(unit,spec,units,step)
         return text,unit,log,None
+    if spec.get('zero_width'):
+        text=step('value','zero_width',text,text.translate(INVISIBLE).strip())
     if spec.get('value_recode'):
         first,second=spec['value_recode']
         try:
@@ -193,6 +206,11 @@ def repair(raw,raw_unit,m):
     for suffix in sorted(spec.get('embedded_units',[]),key=len,reverse=True):
         if text.endswith(suffix):
             stem=text[:-len(suffix)].rstrip()
+            for mark in sorted(spec.get('footnotes',[]),key=len,reverse=True):
+                if stem.endswith(mark) and stem[:-len(mark)].rstrip()[-1:].isdigit():
+                    stem=stem[:-len(mark)].rstrip()
+                    text=step('value','footnote_before_unit',text,stem+' '+suffix)
+                    break
             if not stem or not (stem[-1].isdigit() or stem[-1] in '.,'):
                 continue
             if not unit and spec.get('allow_embedded_only'):
@@ -201,6 +219,18 @@ def repair(raw,raw_unit,m):
                 return text,unit,log,'unit_conflict'
             text=step('value','unit_suffix',text,stem)
             break
+    parts=uncertainty_parts(text,m)
+    if isinstance(parts,tuple):
+        # Apply numeric syntax to each side, without treating a space around ± as a thousands separator.
+        repaired=[]
+        for part in parts:
+            val,u,_,problem=repair(part,unit,dict(m,plusminus=None))
+            if problem or u!=unit:
+                return text,unit,log,problem or 'unit_conflict'
+            repaired.append(val)
+        if tuple(repaired)!=parts:
+            text=step('value','uncertainty_components',text,' ± '.join(repaired))
+        return text,unit,log,None
     censored=re.match(r'^(?:<=|>=|<|>|≤|≥)\s*',text)
     prefix=censored[0] if censored else ''
     body=text[len(prefix):]
@@ -218,6 +248,13 @@ def repair(raw,raw_unit,m):
             return text,unit,log,'bad_grouping'
         text=step('value','thousands',text,prefix+body.replace(g,''))
     return text,unit,log,None
+
+
+def repair_half(row,unit,m,log):
+    if not row.get('half_column'):return '',None
+    half,u,steps,blocked=repair(row['half_value'],unit,dict(m,plusminus=None))
+    log.extend(dict(v,field='half_value') for v in steps if v['field']=='value')
+    return half,blocked or ('unit_conflict' if u!=unit else None)
 
 
 def relations(rows,specs):

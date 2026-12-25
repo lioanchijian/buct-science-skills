@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from fractions import Fraction as F
 from pathlib import Path
 import unicodedata
-from storage import repair, code_spelling, decode_text, source_rank, uncertainty_parts
+from storage import repair, code_spelling, decode_text, representative, uncertainty_parts, repair_half
 
 def factor(x):
     return F(str(x).strip().replace('−','-'))
@@ -41,9 +41,11 @@ def classify(r,rules):
                 r['source']+' unknown metric')
         return ['unknown_metric'],None
     text,u,trace,blocked=repair(r['value'],r['unit'],m)
+    half_text,half_blocked=repair_half(r,u,m,trace)
     require((text,u,trace)==(r['parsed_value'],r['parsed_unit'],json.loads(r['repairs'])),r['source']+' operation log')
     # Traverse in reverse, checking that every stored intermediate spelling is connected.
     recovered={"unit":u,"value":text}
+    if r.get('half_column'):recovered['half_value']=half_text
     for step in reversed(trace):
         field=step["field"]
         require(recovered[field]==step["after"],r["source"]+" disconnected correction")
@@ -110,8 +112,8 @@ def classify(r,rules):
     if r.get('half_column') and not flags:
         require(m.get('plusminus') in ('center','hold') and r['half_kind'].strip() and r['half_ref'].strip(),
                 r['source']+' uncertainty policy')
-        half_text=r['half_value'].strip()
         if half_val is not None: flags.append('ambiguous_half')
+        elif half_blocked:flags.append('invalid_half')
         elif not half_text or half_text in m.get('codes',{}): flags.append('missing_half')
         else:
             try: half_val=frac(half_text,m)
@@ -270,8 +272,8 @@ def verify(p):
         valid = [r for r in group if r["qc"] == "ok"]
         values = {(F(r["candidate"]),F(r["uncertainty_half"]) if r["uncertainty_half"] else None,
                    r.get("half_kind","")) for r in valid}
-        rep = min(valid, key=lambda r: source_rank(r["source"])) if valid and len(values) <= 1 else None
-        anchor = min(valid or group, key=lambda r: source_rank(r["source"]))["source"]
+        rep = min(valid, key=representative) if valid and len(values) <= 1 else None
+        anchor = min(valid or group, key=representative)["source"]
         for r in group:
             link=(rep["source"] if r["action"]=="duplicate" else anchor) if len(group)>1 else ""
             require(r["link"]==link,r["source"]+" group link")

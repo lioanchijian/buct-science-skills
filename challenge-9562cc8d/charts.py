@@ -11,7 +11,7 @@ import matplotlib as mpl
 mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib import font_manager
+from publication import axis_label, choose_font, publish
 from PIL import Image
 from printproof import proof, wrap_if_needed
 
@@ -23,6 +23,9 @@ STYLE = [
     ("#009E73", "^", "-."),
     ("#B1578F", "D", ":"),
     ("#C9570F", "X", (0, (5, 2, 1, 2, 1, 2))),
+    ("#272535", "v", (0, (6, 2))),
+    ("#763E7F", "P", (0, (2, 2))),
+    ("#65BFDC", "h", (0, (6, 2, 2, 2))),
 ]
 SIMPLE = ("bar", "box", "hist")
 
@@ -95,9 +98,8 @@ def q3(vals):
     return at(0.25), at(0.5), at(0.75)
 
 
-def _init(c, width, height, dpi):
-    font = c.get("font", "DejaVu Sans")
-    font_manager.findfont(font, fallback_to_default=False)
+def _init(c, width, height, dpi, labels):
+    font = choose_font(c,labels)
     mpl.rcParams.update(
         {
             "font.family": font,
@@ -118,7 +120,7 @@ def _init(c, width, height, dpi):
     return font, plt.subplots(figsize=(width / 25.4, height / 25.4), dpi=dpi, constrained_layout=True)
 
 
-def _export(fig, ax, c, out, dpi, width, height, font, marks, caption):
+def _export(fig, ax, c, out, dpi, width, height, font, marks, caption, profile):
     ax.patch.set_gid("plot-window")
     ax.set_axisbelow(True)
     with warnings.catch_warnings():
@@ -167,8 +169,7 @@ def _export(fig, ax, c, out, dpi, width, height, font, marks, caption):
                  print_review=proof(out/"figure.svg",c),
                  axes="linear", xlim=list(ax.get_xlim()), ylim=list(ax.get_ylim()),
                  python=platform.python_version(), matplotlib=mpl.__version__)
-    save(out / "marks.json", marks)
-    (out / "caption.txt").write_text(caption + "\n", encoding="utf8")
+    publish(out,c,profile,marks,caption)
 
 
 def _t975(df):
@@ -179,13 +180,13 @@ def _t975(df):
 def render_simple(points, c, out, profile, kind):
     groups = by_group(points, c)
     if len(groups) > len(STYLE):
-        raise ValueError("facet more than five groups")
+        raise ValueError("facet more than eight groups")
     dpi = int(c.get("dpi", 320))
     width, height = c.get("size_mm", [165, 105])
     if dpi < 300 or min(width, height) < 45:
         raise ValueError("DPI or size too small")
-    ylab = c["ylabel"]
-    font, (fig, ax) = _init(c, width, height, dpi)
+    ylab = axis_label(c)
+    font, (fig, ax) = _init(c, width, height, dpi, [name for name,g in groups])
     if c.get("title"):
         ax.set_title(c["title"], loc="left", pad=12, fontweight="bold", fontsize=11)
     mappings = []
@@ -256,7 +257,7 @@ def render_simple(points, c, out, profile, kind):
         ax.grid(axis="y", color="#dbe1e5", lw=0.55)
         explanation = {"none":"No error bars.", "sd":"Bars include ±1 sample standard deviation.",
                        "se":"Bars include ±1 standard error of the mean.",
-                       "ci95":"Bars include a two-sided 95% Student t interval for each mean (independent observations)."}[error]
+                       "ci95":"Bars include a two-sided 95% Student t interval for each mean (independent observations and a suitable normal approximation required)."}[error]
         caption = (f"{ylab}. Bars show the {stat} per category. {explanation} "
                    + ", ".join(f"{s['group']} (n={s['n']})" for s in mappings) + ".")
         marks = dict(kind="bar", series=mappings, stat=stat, error=error)
@@ -307,7 +308,8 @@ def render_simple(points, c, out, profile, kind):
         ax.grid(axis="y", color="#dbe1e5", lw=0.55)
         ax.set_xlim(-0.6, len(names) - 0.4)
         caption = (f"{ylab}. Boxes span Q1 to Q3 with a median line; whiskers reach the most extreme observations "
-                   "within 1.5 IQR; points show every included record. "
+                   "within 1.5 IQR. " + ("All included records are shown as points. " if c.get("points",True)
+                                          else "The individual observation overlay is disabled. ")
                    + ", ".join(f"{s['group']} (n={s['summary']['n']})" for s in mappings) + ".")
         marks = dict(kind="box", series=mappings)
     else:  # hist
@@ -354,13 +356,13 @@ def render_simple(points, c, out, profile, kind):
     if profile:
         caption += f" Source {profile['source']}. Included {len(points)} of {profile['n']} records, excluded {profile['n'] - len(points)}."
     if c.get("rule_ref"):
-        caption += " Selection rules follow " + c["rule_ref"].rstrip(".") + "."
+        caption += " Selection rules follow " + c["rule_ref"].rstrip(".。") + "."
     if kind == "bar":
         caption += " Displayed values are " + ", ".join(f"{s['group']} {s['value']:.6g}" for s in mappings) + "."
     if kind == "box":
         caption += " Medians are " + ", ".join(f"{s['group']} {s['summary']['median']:.6g}" for s in mappings) + "."
     marks["palette"] = check_palette([s["color"] for s in mappings])
-    _export(fig, ax, c, out, dpi, width, height, font, marks, caption)
+    _export(fig, ax, c, out, dpi, width, height, font, marks, caption, profile)
     return mappings
 
 
@@ -489,7 +491,7 @@ def render_heatmap(rows, c, out, profile, config_parent):
     if dpi < 300 or min(width, height) < 45:
         raise ValueError("DPI or size too small")
     k = len(variables)
-    font, (fig, ax) = _init(c, width, height, dpi)
+    font, (fig, ax) = _init(c, width, height, dpi, variables)
     if c.get("title"):
         ax.set_title(c["title"], loc="left", pad=12, fontweight="bold", fontsize=11)
     cmap=c.get("cmap","cividis")
@@ -539,7 +541,7 @@ def render_heatmap(rows, c, out, profile, config_parent):
                  source_indices=[r["index"] for r in records], ids=[r["id"] for r in records],
                  source_pairs={f"{variables[i]}|{variables[j]}": used[variables[i], variables[j]] for i in range(k) for j in range(k)})
     write_source_data(out / "source_data.csv", rows, range(1, len(rows) + 1), plot_fields(c, profile["fields"]))
-    _export(fig, ax, c, out, dpi, width, height, font, marks, caption)
+    _export(fig, ax, c, out, dpi, width, height, font, marks, caption, profile)
     return marks
 
 

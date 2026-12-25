@@ -13,7 +13,7 @@ description: 执行科研 CSV 与 SQLite 多步骤分析工单。贯通数据对
 ## 按依赖顺序执行
 1. **核对来源。** 对各表检查表头、记录数、ID 唯一性、类别频数、量纲、缺失码、精度和重复。SQLite 只读，列 sqlite_master、PRAGMA table_info、实际 COUNT 和按键抽样。保存真实执行 SQL 和参数，聚合注意 NULL、COUNT(*) 与 COUNT(列)、整数除法、并列与排序。若 CSV 和库并存，用核准的字段映射和单位换算构建行元组的 Counter 比较多重集；提供两侧独有记录及差异数，按工单选择主表。不得把同一版本重复拼接。多表连接先验证基数与孤键，再核对连接后行数、唯一键和指标总量。若需按键补充字典字段，配置 lookup.on、take、cardinality 与 unmatched，检查 alignment.json 的匹配行号、孤键与未使用项。不要把等价副本 mirror 当字典。
 2. **锁定版本。** 不以示例或工具内置数据替换指定快照。混凝土区分龄期、配方与强度；同配方不同龄期和重复测试不是天然重复。分类花卉数据保留指定来源变体，核对物种拼写；葡萄酒类别代码按字典处理，不能当作连续剂量。仅对本案实际存在的字段应用这些检查。
-3. **执行主链。** 读 README.md 和 demo.json，在工作目录从零编写 config.json。S=/skills/weekly-skill。执行 python -B "$S/pipeline.py" 输入表路径 config.json 全新运行目录。读取 state.json、清洗决策、SQL 复核、summary.json、marks.json 和报告。对每个不同子问题使用独立配置和目录。内置程序处理平表、描述统计和七类图型（散点、折线、ECDF、区间、条形、箱线、直方图），条形用 stat/error 声明汇总与误差定义，直方图用 bins/density，箱线可关叠加点。出现复合筛选、指定检验、相关热图等其他图型或建模时，必须按工单另写并运行模块，更新下游依赖与核验，不能用演示流程代替。只将允许交付的文件整理到 /app/output。
+3. **执行主链。** 读 README.md 和 demo.json，在工作目录从零编写 config.json。S=/skills/weekly-skill。执行 python -B "$S/pipeline.py" 输入表路径 config.json 全新运行目录。读取 state.json、清洗决策、SQL 复核、summary.json、marks.json 和报告。对每个不同子问题使用独立配置和目录。内置程序处理平表、描述统计和七类图型（散点、折线、ECDF、区间、条形、箱线、直方图），条形用 stat/error 声明汇总与误差定义，直方图用 bins/density，箱线可关叠加点。出现复合筛选、其他指定检验、相关热图等其他图型或建模时，必须按工单另写并运行模块，更新下游依赖与核验，不能用演示流程代替。只将允许交付的文件整理到 /app/work/handoff。
 4. **清洗和比较。** 逐字段保留原值、规则来源、动作和影响，按分析所需字段分别建立有效样本。真零、缺测、删失和异常分开。无依据不填补、不删掉相同测量。给出原行数、去重、排除、重叠原因、各组 n 及前后分布。对影响结论的合理备选规则做一次敏感性重算并列差异。
 5. **统计。** 明确估计对象、配对或重复测量结构。先输出描述量、单位和分布诊断。按要求做推断，独立异方差均值比较可用 Welch，配对先按 ID 连接取差，多组按设计选 ANOVA、Welch 或秩方法并校正多重比较。报告统计量、自由度、原始和校正 p、效应量、区间、前提与限制。相关区分线性、单调与分层混杂，检查异常点。若要求模型，划分后再拟合预处理，避免同组泄漏，固定随机种子、记录基线与测试指标。无依据不暗示因果。
 6. **成图与回填。** 从同一有效表生成图和数值，每组源索引、分母和标签与统计表对照。无序类别不连线。区间要区分四分位距、SD 和均值区间；轴、单位、误差定义、样本量和图注可独立读懂。检查渲染及灰度图。用 summary 或扩展模块的精确结果程序化回填报告，明确回答每个问题，给出带单位的数值、解释、反例或限制、证据路径与来源。机器报告是底稿，必须补上本案解释与工单要求。
@@ -21,12 +21,16 @@ description: 执行科研 CSV 与 SQLite 多步骤分析工单。贯通数据对
 
 只有均值柱可选双侧误差线。sd 表示样本标准差，se 表示均值标准误，ci95 使用双侧 t 区间，须说明观测独立性和分布假设。中位数、总和与计数使用 error=none。
 
+按 README.md 设置 report_language、caption_language 和 report_template。用 {{flow.n_out}} 这类字段绑定实际数字，按工单校对相对图路径。仅在设计支持两个独立组时配置 welch，明确减法顺序与独立单位。配对或聚类数据应更换方法。
+
 ## 交付前核对契约
 
 核对 03_analysis/strata.json 里的每组原始分母、排除行、无组名行和排除率差。出现 reversal 时，先报告组内趋势和总体趋势，再核查组间构成、条件及缺失机制。evaluable 为 false 时说明哪些组没有足够证据。核对 04_plot/source_data.csv 中来自实际纳入行的绘图列，以及 marks.json 中的同坐标记录和成稿字号。只分发工单允许的字段。
 
 把准备交付的真实内容写入 /app/work/final.json（保留原始 case_id 与全部原 output_contract 字段），再用下面的命令生成 result.json，核对必填键、嵌套字段、类型、枚举和每个文件是否存在且可读：
 
-    python -B "$S/deliver.py" /input/case.json /app/work/final.json /app/output 实际交付文件名…
+先将清单内的附件按最终相对路径放入 /app/work/handoff，保持 /app/output 为空。
+
+    python -B "$S/deliver.py" /input/case.json /app/work/final.json /app/output --from /app/work/handoff 实际交付文件名…
 
 命令只做契约与文件核对，科学含义、自由文本要求和图表内容仍需按上文逐条复查；未通过时保留原因，修正后换新目录重跑。

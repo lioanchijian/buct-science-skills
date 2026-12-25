@@ -54,7 +54,7 @@ def check_input(root,src,cfg):
     if content_id(config)!=identity.get('config_content'):
         raise ValueError('configuration changed')
     expected_code=('pipeline.py','draw.py','source.py','svg_review.py','charts.py','lookup.py','verify.py',
-                   'printproof.py','heatcheck.py','strata.py')
+                   'printproof.py','heatcheck.py','strata.py','publication.py','reporting.py')
     if identity.get('code')!={f:sha(Path(__file__).with_name(f)) for f in expected_code}:
         raise ValueError('implementation changed; verify with the recorded version')
     if (content_id(snapshot)!=profile.get('snapshot_sha256') or
@@ -210,6 +210,8 @@ def check_analysis(root, rows):
 
 def check_plot(root, config, summary, keep):
     marks = load(root / "04_plot/marks.json")
+    from publication import validate_publication
+    validate_publication(root/"04_plot",config,marks,load(root/"01_input/profile.json"))
     used = sorted(i for s in marks["series"] for i in s["source_indices"])
     if used != sorted(keep) or len(marks["series"]) != len(summary):
         raise ValueError("figure lineage differs from kept rows")
@@ -264,11 +266,25 @@ def check_report(root, summary, keep, flow, profile):
         raise ValueError("validation block not passed")
     text = (root / "05_report/report.md").read_text(encoding="utf8")
     def fmt(v):return 'NA' if v is None else format(v,'.8g')
+    cfg=load(root/'config.json')
+    chinese=cfg.get('report_language','en')=='zh'
     for row in summary:
+        if chinese:
+            name=str(row['group']).replace('|',r'\|').replace('\n',' ')
+            line='| '+name+' | '+' | '.join(fmt(row[k]) for k in ('n','mean','sd','median','q1','q3','min','max'))+' |'
+            if text.splitlines().count(line)!=1:raise ValueError('Chinese report row differs for '+name)
+            continue
         expected='- '+str(row['group'])+' — '+', '.join(k+'='+fmt(v) for k,v in row.items() if k!='group')
         if text.splitlines().count(expected)!=1:
             raise ValueError("report differs for group " + str(row["group"]))
-    if len(summary)>1:
+    if 'welch' in cfg:
+        from scipy.stats import ttest_ind
+        points=load(root/'02_clean/included.json')
+        samples=[[v['y'] for v in points if v['group']==name] for name in cfg['welch']['order']]
+        stat,prob=ttest_ind(*samples,equal_var=False)
+        if not all(isclose(ev['welch'][k],v,rel_tol=1e-9,abs_tol=1e-12) for k,v in [('t',stat),('p',prob)]):
+            raise ValueError('Welch results differ from included observations')
+    if len(summary)>1 and not chinese and 'welch' not in cfg:
         a,b=summary[:2]
         expected=f"Observed mean difference ({a['group']} minus {b['group']}) = {fmt(a['mean']-b['mean'])} in response units."
         if expected not in text: raise ValueError('report contrast differs')

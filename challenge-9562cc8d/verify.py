@@ -24,6 +24,7 @@ def check(src, out, config=None):
     rows, meta = read(src, c)
     if any(m.get(k) != v for k, v in meta.items()):
         raise ValueError("source drift")
+    from publication import validate_publication
     files=set(m["files"])
     common={"settings.json","marks.json","figure.svg","figure.pdf","figure.png","gray.png","caption.txt","source_data.csv"}
     if actual.get("print_review")!=proof(out/"figure.svg",c):
@@ -31,7 +32,9 @@ def check(src, out, config=None):
     if c.get("kind") == "heatmap":
         if not common<=files: raise ValueError("incomplete manifest")
         charts.verify_heatmap(src, out, config, c, m, actual)
+        validate_publication(out,c,actual,meta)
         return
+    validate_publication(out,c,actual,meta)
     if not common|{"rows.json"}<=files: raise ValueError("incomplete manifest")
     if c.get("mirror"):
         home = (config or src).parent

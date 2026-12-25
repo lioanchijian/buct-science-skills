@@ -14,6 +14,7 @@ with tempfile.TemporaryDirectory() as t:
     c = json.loads((base / "demo.json").read_text(encoding="utf8"))
     for kind in ["scatter", "line", "ecdf", "interval"]:
         c["kind"] = kind
+        c["caption_language"] = "both"
         config = home / "config.json"
         save(config, c)
         out = home / kind
@@ -106,7 +107,7 @@ with tempfile.TemporaryDirectory() as t:
     # bar, box, histogram and correlation heatmap share the row lineage and export gates
     demo = json.loads((base / "demo.json").read_text(encoding="utf8"))
     for kind, extra in [("bar", {"stat": "mean", "error": "ci95"}), ("box", {}), ("hist", {"density": True, "bins": 4})]:
-        cfg = dict(demo, kind=kind, size_mm=[150, 95], **extra)
+        cfg = dict(demo, kind=kind, caption_language="both", size_mm=[150, 95], **extra)
         if kind == "hist":
             cfg.pop("x")
             cfg.pop("xlabel")
@@ -141,7 +142,7 @@ with tempfile.TemporaryDirectory() as t:
     else:
         raise AssertionError("mean t interval on median")
     hm = {k: v for k, v in demo.items() if k not in ("x", "y", "limits", "missing", "xlabel", "ylabel", "order", "group", "id")}
-    hm.update(kind="heatmap", variables=["x", "y"], xlabel="Variable", ylabel="Variable", size_mm=[160, 120])
+    hm.update(kind="heatmap", caption_language="both", variables=["x", "y"], xlabel="Variable", ylabel="Variable", size_mm=[160, 120])
     save(config, hm)
     out = home / "heatmap"
     run(source, config, out)
@@ -231,3 +232,35 @@ with tempfile.TemporaryDirectory() as t:
     else:
         raise AssertionError("understated palette audit escaped")
     print("PASS bar, box, histogram and heatmap with tamper checks; source data and palette audit")
+
+    many=home/'groups.csv'
+    names=['Sample '+x for x in 'ABCDEFGH']
+    with many.open('w',encoding='utf8',newline='') as f:
+        writer=csv.writer(f)
+        writer.writerow(['id','cohort','x','y'])
+        for i,g in enumerate(names):
+            for j in (1,2,3):
+                writer.writerow([i*3+j,g,j,i*4+j])
+    config=home/'eight.json'
+    spec=json.loads((base/'demo.json').read_text('utf8'))
+    spec.update(order=names,kind='line',size_mm=[200,135],caption_language='both')
+    save(config,spec)
+    batch=home/'eight'
+    run(many,config,batch)
+    check(many,batch,config)
+    assert '纳入 24 行' in (batch/'caption.txt').read_text('utf8')
+    svg=batch/'figure.svg'
+    original=svg.read_text('utf8')
+    manifest=json.loads((batch/'manifest.json').read_text('utf8'))
+    for altered,reason in [
+        (original.replace('id="data-series-0"','id="data-series-0" opacity="0"',1),'invisible'),
+        (original.replace('Sample A','Temp').replace('Sample B','Sample A').replace('Temp','Sample B'),'legend'),
+        (original.replace('style="stroke: #0072b2; stroke-width: 0.65"','style="stroke: #cc8b00; stroke-width: 0.65"',1),'stroke')]:
+        assert altered!=original,reason
+        svg.write_text(altered,encoding='utf8')
+        manifest['files']['figure.svg']=sha(svg)
+        save(batch/'manifest.json',manifest)
+        try:check(many,batch,config)
+        except ValueError as exc:assert reason in str(exc),str(exc)
+        else:raise AssertionError('SVG change passed '+reason)
+    print('PASS eight series, bilingual caption, hidden group, legend swap, marker paint')

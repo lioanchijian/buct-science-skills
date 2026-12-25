@@ -167,3 +167,25 @@ with tempfile.TemporaryDirectory() as td:
     assert s['reversal'] and s['pooled_r']>0 and all(g['pearson_r']==-1 for g in s['groups'])
     assert 'opposite sign' in (out/'05_report/report.md').read_text(encoding='utf8')
     print('PASS distinct selection denominators and pooled/within-group reversal')
+
+    from reporting import bind, welch
+    tagged=home/'chinese.json'
+    doc=home/'report'
+    spec=dict(m.load(base/'demo.json'),report_language='zh',caption_language='both',
+              report_template='排除 {{flow.n_excluded}} 行。A 组平均 {{groups.A.mean}}，差值 {{welch.difference}}。',
+              welch=dict(order=['A','B'],independent_units='Synthetic example, one independent observation per retained ID.'))
+    m.save(tagged,spec)
+    m.run(base/'demo.csv',tagged,doc)
+    assert verify_run(doc,base/'demo.csv',tagged)['kept']==8
+    evidence=m.load(doc/'05_report/evidence.json')
+    assert evidence['bound_fields']=={'flow.n_excluded':3,'groups.A.mean':3,'welch.difference':-2}
+    assert evidence['welch']['lower'] < -2 < evidence['welch']['upper']
+    assert '排除 3 行。A 组平均 3，差值 -2。' in (doc/'05_report/report.md').read_text('utf8')
+    assert '| A | 6 | 4 | 2 | 33.33% |' in (doc/'05_report/report.md').read_text('utf8')
+    spec['welch']['order']=['B','A']
+    reversed_test=welch(spec,evidence['summary'])
+    assert reversed_test['difference']==2 and reversed_test['lower']==-evidence['welch']['upper']
+    assert reversed_test['p']==evidence['welch']['p']
+    expect_error(lambda:bind('{{groups.A.mu}}',{},m.fmt),'Unknown report field')
+    expect_error(lambda:welch({'welch':{'order':['A','B']}},evidence['summary']),'independent_units')
+    print('PASS bilingual caption, Chinese report, field references and independent Welch check')

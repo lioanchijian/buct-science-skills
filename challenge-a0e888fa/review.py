@@ -164,6 +164,7 @@ def check_batch(folder):
             col=spec["value"]
             require(pos<len(log) and pos<len(lineage),"missing ledger or lineage entry")
             r,link=log[pos],lineage[pos]
+            require(r.get('source_id','')==(identity or ''),'source identity differs from original table')
             loc=json_line([m["table"],count,col])
             expected_link=dict(source=loc,raw_key=raw,key=key,null=rec[col] is None,row_id=identity,
                                column=col,record=count,key_changed=raw!=keyparts)

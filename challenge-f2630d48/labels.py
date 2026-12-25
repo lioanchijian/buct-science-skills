@@ -1,4 +1,5 @@
-"""Exact label replacement in flat SVG coordinates or native-resolution raster."""
+"""Exact label replacement in SVG viewport coordinates or native-resolution raster."""
+from placement import placement,panels,viewport
 import argparse, base64, copy, functools, hashlib, io, json, math, re, unicodedata
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -194,6 +195,14 @@ def clear(plan,base,src):
             color=m.get('background',plan.get('background'))
             require(color,'supply an explicit background or clean plate')
             bg.paste(Image.new('RGBA',tuple(m['erase'][2:]),color),tuple(m['erase'][:2]))
+    radius=plan.get('feather_px',0)
+    require(type(radius) is int and 0<=radius<=4,'feather_px must be an integer from 0 to 4')
+    if radius:
+        from PIL import ImageFilter,ImageOps
+        require('clean' in plan and 'mask' in plan,'feathering needs a clean plate and approved mask')
+        padded=ImageOps.expand(mask,border=radius,fill=0)
+        soft=padded.filter(ImageFilter.GaussianBlur(radius/2)).crop((radius,radius,radius+w,radius+h))
+        mask=ImageChops.darker(soft,mask)
     plate=Image.composite(bg,before,mask)
     for m,b in zip(plan['labels'],rectangles):
         if m.get('delete') and m.get('old'):
@@ -201,12 +210,12 @@ def clear(plan,base,src):
                 before.crop(b),plate.crop(b)).split()),'deletion did not change any pixels: '+m['id'])
     return before,plate,mask.point(lambda v:255 if v else 0)
 
-def visible_svg(root,labels,w,h):
+def visible_svg(root,labels,w,h,original,review,protect):
     """Measure rendered ink against a copy with just the target labels removed."""
     try: import cairosvg
     except (ImportError,OSError):
         return {"status":"manual","reason":"CairoSVG unavailable"}
-    scale=min(2.,2400/max(w,h))
+    scale=1. if review and max(w,h)<=2400 else min(2.,2400/max(w,h))
     dims=max(1,round(w*scale)),max(1,round(h*scale))
     def render(tree):
         raw=cairosvg.svg2png(bytestring=ET.tostring(tree),output_width=dims[0],output_height=dims[1])
@@ -226,12 +235,23 @@ def visible_svg(root,labels,w,h):
         channels=delta.split()
         changed=channels[0]
         for band in channels[1:]: changed=ImageChops.lighter(changed,band)
+        for x,y,a,b in protect:
+            require(not changed.crop((math.floor(x*dims[0]/w),math.floor(y*dims[1]/h),
+                    math.ceil((x+a)*dims[0]/w),math.ceil((y+b)*dims[1]/h))).getbbox(),
+                    'rendered ink overlaps protected area: '+key)
+        bounds=changed.getbbox()
+        if bounds:
+            x,y,a,b=label['box']
+            require(bounds[0]>=math.floor(x*dims[0]/w)-1 and bounds[1]>=math.floor(y*dims[1]/h)-1
+                and bounds[2]<=math.ceil((x+a)*dims[0]/w)+1 and bounds[3]<=math.ceil((y+b)*dims[1]/h)+1,
+                'rendered SVG text leaves the planned box: '+key)
         for line in label["lines"]:
             a,b,c,d=line["ink"]
             rect=math.floor(a*dims[0]/w),math.floor(b*dims[1]/h),math.ceil(c*dims[0]/w),math.ceil(d*dims[1]/h)
             n=sum(changed.crop(rect).histogram()[1:])
             require(n>0,'invisible SVG text line: '+key)
             line['visible_pixels']=n
+    if review:panels(render(original),actual,labels,review,scale)
     return {"status":"rendered","renderer":"CairoSVG","size":list(dims)}
 
 
@@ -267,25 +287,27 @@ def run(planfile,folder):
         require(isinstance(order,list) and all(isinstance(k,str) and k for k in order),'language order must be a list')
         layout=solve(p,fs,order)
         result={'order':order,'labels':[]}
+        review=out/('review-'+stem) if p.get('review_crops') is True else None
         report['versions'][stem]=result
         if vector:
             require(b"<!ENTITY" not in data.upper(),"inline text entities before editing")
             root=ET.fromstring(data)
             static_source(root)
-            require(root.tag==tag('svg') and list(map(float,root.get('viewBox','').replace(',',' ').split()))==[0,0,w,h],'need viewBox="0 0 W H"')
+            require(root.tag==tag('svg'),'need SVG root')
+            viewport(root,w,h)
+            require(not any(re.search(r'(?i)transform\s*:',node.text or '') for node in root.iter(tag('style'))),
+                    'resolve stylesheet transforms first')
+            original=copy.deepcopy(root)
             before=structural(root,ids)
             targets={}
             parents={child:parent for parent in root.iter() for child in parent}
             for el in root.iter():
                 if el.get('id') not in ids: continue
                 require(el.get('id') not in targets,'duplicate target id '+el.get('id'))
-                require(el.tag==tag('text') and not el.get('transform') and 'transform' not in (el.get('style') or '').lower(),
-                        'target must be text with no transform')
+                require(el.tag==tag('text'),'target must be text')
                 chain=parents.get(el)
                 while chain is not None and chain is not root:
                     require(chain.tag==tag('g'),'target must sit in the root or plain g groups')
-                    require(not chain.get('transform') and 'transform' not in (chain.get('style') or '').lower(),
-                            'flatten ancestor transforms before editing '+el.get('id'))
                     for key in ('mask','clip-path','filter'):
                         require(chain.get(key) in (None,'none'),'flatten ancestor '+key+' before editing '+el.get('id'))
                     chain=parents.get(chain)
@@ -301,7 +323,11 @@ def run(planfile,folder):
                 require(key in targets,"missing target label "+key)
                 el=targets[key]
                 require(''.join(el.itertext())==m['old'],'wrong source label '+key)
+                old_matrix,transform=placement(root,el,parents,w,h,m.get('horizontal') is True)
+                tail=el.tail
                 el.clear()
+                el.tail=tail
+                if transform:el.set('transform',transform)
                 el.attrib.update({'id':key,'font-size':str(size),'fill':color,'text-anchor':'start','{http://www.w3.org/XML/1998/namespace}space':'preserve'})
             actual={lang:'' for lang in order}
             for line in lines:
@@ -325,6 +351,7 @@ def run(planfile,folder):
             expected={k:m['text'][k] if not m.get('delete') else '' for k in order}
             require(actual==expected,'text mismatch')
             result['labels'].append(dict(id=key,old=m['old'],expected=expected,drawn=actual,size=size,lines=lines,box=m['box'],erase=m.get('erase'),deleted=bool(m.get('delete'))))
+            if vector:result['labels'][-1]['original_to_canvas']=old_matrix
         if vector:
             file=out/(stem+'.svg')
             ET.ElementTree(root).write(file,encoding='utf-8',xml_declaration=True)
@@ -332,7 +359,7 @@ def run(planfile,folder):
             require(structural(check,ids)==before,'non-target structure changed')
             result['untouched_sha256']=before
             static_source(check)
-            result['visibility']=visible_svg(check,result['labels'],w,h)
+            result['visibility']=visible_svg(check,result['labels'],w,h,original,review,p.get('protect',[]))
             for label in result['labels']:
                 el=next(e for e in check.iter() if e.get('id')==label['id'])
                 require(''.join(el.itertext())==''.join(label['drawn'].values()).replace('\n',''),'SVG readback')
@@ -344,6 +371,7 @@ def run(planfile,folder):
                 diff=ImageChops.difference(a,b)
                 require(not ImageChops.multiply(diff,ImageChops.invert(changed)).getbbox(),'outside pixel change')
             result['outside_changed_pixels']=0
+            if review:panels(orig,actual,result['labels'],review)
         result['file']=file.name
         result['output_sha256']=hashlib.sha256(file.read_bytes()).hexdigest()
     (out/'labels_check.json').write_text(json.dumps(report,indent=2,ensure_ascii=False),encoding='utf-8')

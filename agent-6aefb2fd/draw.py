@@ -7,7 +7,7 @@ import matplotlib as mpl
 
 mpl.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib import font_manager
+from publication import axis_label, choose_font, publish
 from PIL import Image
 from source import plot_fields, read, save, sha, prepare, by_group, reconcile, write_source_data
 import charts
@@ -19,6 +19,9 @@ STYLE = [
     ("#009E73", "^", "-."),
     ("#B1578F", "D", ":"),
     ("#C9570F", "X", (0, (5, 2, 1, 2, 1, 2))),
+    ("#272535", "v", (0, (6, 2))),
+    ("#763E7F", "P", (0, (2, 2))),
+    ("#65BFDC", "h", (0, (6, 2, 2, 2))),
 ]
 
 
@@ -50,13 +53,12 @@ def render(points, c, out, profile=None):
         return charts.render_simple(points, c, out, profile, kind)
     groups = by_group(points, c)
     if len(groups) > len(STYLE):
-        raise ValueError("facet more than five groups")
+        raise ValueError("facet more than eight groups")
     dpi = int(c.get("dpi", 320))
     width, height = c.get("size_mm", [165, 105])
     if dpi < 300 or min(width, height) < 45:
         raise ValueError("DPI or size too small")
-    font = c.get("font", "DejaVu Sans")
-    font_manager.findfont(font, fallback_to_default=False)
+    font = choose_font(c,[name for name,g in groups])
     mpl.rcParams.update(
         {
             "font.family": font,
@@ -81,7 +83,7 @@ def render(points, c, out, profile=None):
     ax.tick_params(length=3, pad=4)
     if c.get("title"):
         ax.set_title(c["title"], loc="left", pad=12, fontweight="bold", fontsize=11)
-    ylab = c["ylabel"]
+    ylab = axis_label(c)
     mappings = []
     for j, (name, g) in enumerate(groups):
         color, marker, ls = STYLE[j]
@@ -204,7 +206,7 @@ def render(points, c, out, profile=None):
     save(
         out / "marks.json",
         dict(
-            kind=kind,
+            kind=kind,legend_expected=bool(c.get("group") and kind!="interval"),
             series=mappings,
             print_review=proof(out/"figure.svg",c),
             overplot=overplot(mappings) if kind=="scatter" else None,
@@ -239,10 +241,10 @@ def render(points, c, out, profile=None):
     if profile:
         caption += f" Source {profile['source']}. Included {len(points)} of {profile['n']} records, excluded {profile['n']-len(points)}."
     if c.get("rule_ref"):
-        caption += " Selection rules follow " + c["rule_ref"].rstrip(".") + "."
+        caption += " Selection rules follow " + c["rule_ref"].rstrip(".。") + "."
     caption += " Group medians in the displayed response units are "+", ".join(
         f"{s['group']} {s['summary']['median']:.6g}" for s in mappings)+"."
-    (out / "caption.txt").write_text(caption + "\n", encoding="utf8")
+    publish(out,c,profile,json.loads((out/'marks.json').read_text(encoding='utf8')),caption)
     return mappings
 
 
