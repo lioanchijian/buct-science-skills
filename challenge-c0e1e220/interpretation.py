@@ -17,7 +17,7 @@ def prob(p):
     return fmt(p)
 
 
-def contrast(z,level):
+def contrast(z,level,response='',slope_unit=''):
     order=z.get('order',[])
     direction="，组序为 "+"、".join(map(str,order)) if order else ""
     if z['effect']=='proportion_difference':
@@ -39,8 +39,12 @@ def contrast(z,level):
     effect=z['effect']
     point=z['estimate']
     note=f"- {effect} 为 {fmt(point)}"
-    if len(order)==2 and ('mean_diff' in effect or effect=='Cliff_delta'):
-        note+="，方向按前组相对后组定义"
+    if effect=='adjusted_slope':note+=' '+slope_unit
+    elif 'mean_diff' in effect:note+=' '+response
+    if len(order)==2 and 'mean_diff' in effect:
+        note+=f"，方向为 {order[0]} 减 {order[1]}"
+    if effect=='Cliff_delta':
+        note+="，按前组高于后组的概率减去前组低于后组的概率解释"
     if z.get('ci') is not None:
         note+=f"，{level} 区间 {fmt(z['ci'])}"
     if z.get('bootstrap'):
@@ -57,7 +61,13 @@ def contrast(z,level):
         b=z['dz_bootstrap']
         lines.append(f"- Cohen’s dz 为 {fmt(z['dz'])}，按差值均值除以差值样本标准差计算。按配对重采样的 {level} 百分位区间为 {fmt(b['ci'])}，有效 {b['valid']}/{b['draws']} 次。")
     if 'hedges_g' in z:
-        lines.append(f"- Hedges g 为 {fmt(z['hedges_g'])}，重采样区间 {fmt(z['g_bootstrap']['ci'])}。")
+        b=z['g_bootstrap']
+        lines.append(f"- Hedges g 为 {fmt(z['hedges_g'])}，按计划抽样的 {level} 百分位区间为 {fmt(b['ci'])}，有效 {b['valid']}/{b['draws']} 次。")
+        exact=b.get('enumerated')
+        if exact:
+            lines.append(f"- 小样本复核穷举了 {exact['draws']} 种有序重采样组合。可计算效应量的有 {exact['valid']} 种，其加权百分位区间为 {fmt(exact['ci'])}。该区间仍受原样本量限制。")
+            if exact['zero_disagreement']:
+                lines.append("- 抽样区间和穷举区间是否包含 0 不一致。请报告抽样误差，避免仅凭该区间判断差异，主检验仍按预设计划解读。")
     if effect=='adjusted_slope':
         controls=[q['field']+(' ('+str(q['level'])+' vs '+str(q['reference'])+')' if q['kind']=='indicator'
                               else ' ['+q['unit']+']') for q in z['controls']]
@@ -69,7 +79,7 @@ def contrast(z,level):
                      f"影响最大的是原始第 {z['largest_slope_change_record']} 条。未自动删行。残差和杠杆值见 {z['diagnostics_file']}。")
     if z.get('OLS'):
         o=z['OLS']
-        lines.append(f"- 含截距线性拟合。斜率 {fmt(o['slope'])}，区间 {fmt(o['slope_ci'])}，"
+        lines.append(f"- 含截距线性拟合。斜率 {fmt(o['slope'])} {slope_unit}，{level} 区间 {fmt(o['slope_ci'])}，"
                      f"截距 {fmt(o['intercept'])}，R² {fmt(o['R2'])}，残差均方根 {fmt(o['residual_rms'])}。")
     if z.get('sign_test') and z['sign_test'].get('p') is not None:
         st=z['sign_test']
@@ -78,6 +88,8 @@ def contrast(z,level):
                      f"另有 {z.get('zeros_dropped',0)} 个零差值未进入秩检验。")
     if z.get('leave_one_out'):
         o=z['leave_one_out']
+        if o.get('limitation'):
+            lines.append(f"- 逐一剔除后，可计算的 p 值有 {o['p_valid']}/{o['n_dropped']} 个。样本量、变异或计算规模受限，不能据此判定稳健性。")
         if o.get('p_method'): lines.append("- 逐一剔除的 p 值仅用渐近近似诊断，不参与主检验校正。")
         lines.append(f"- 逐一剔除一个观测后，{effect} 范围 {fmt(o['estimate_range'])}，p 值范围 {fmt(o['p_range'])}；"
                      "仅作影响点核查，主要推断仍用全量数据。")
@@ -105,7 +117,14 @@ def write_report(folder):
     if r["alerts"]: lines+=["","## 需复核"]+["- "+t for t in r["alerts"]]
     for j in r["jobs"]:
         spec=j["spec"]
+        defs=r["plan"]["fields"]
+        response=defs.get(spec.get("y"),{}).get("unit","")
+        predictor=defs.get(spec.get("x"),{}).get("unit","")
+        slope_unit=(response+'/'+('('+predictor+')' if '/' in predictor else predictor)) if response and predictor else ''
         lines+=["",f"## 分析 {j['index']} · {j.get('unit',spec.get('y','待核字段'))}",""]
+        if j.get("unit_check"):
+            c=j["unit_check"]
+            lines+=[f"按 {c['field']} 核对了 {c['n']} 个"+('配对单位。' if c['paired'] else '不同观测单位。')+"编号唯一不能证明独立性。"]
         if "n_used" in j:
             lines+=[f"纳入 {j['n_used']} 行。组别范围外 {len(j['outside'])} 行，缺字段或无效 {len(j['missing'])} 行，未配对 {len(j['unpaired'])} 行。"]
         if 'x_unit' in j:
@@ -127,12 +146,17 @@ def write_report(folder):
             lines.append("有效值或配对差值缺少变异。保留描述结果，统计量、自由度、p 值和推断区间留空。请核实量表精度、样本量和分组依据。")
         if j.get("result"):
             z=j["result"]
-            lines+=contrast(z,level)
+            lines+=contrast(z,level,response,slope_unit)
+            if z['test']=='welch t':
+                lines.append(f"- 以组均值差为目标，使用两组各自的方差估计标准误 {fmt(z['se'])} {response}。区间使用 Welch–Satterthwaite 自由度。")
+            elif z['test']=='pooled t':
+                lines.append("- 使用合并方差，要求两组独立且总体方差相同。")
+            if z.get('route'):lines.append("- 方法由数据探索性选择，解读时须披露筛选过程。")
             if z.get('pairwise'):
                 method=z['pairwise'][0]['correction']
                 label={'holm':'Holm','bonferroni':'Bonferroni','bh':'Benjamini-Hochberg'}[method]
                 lines+=["",f"组间比较在本次总体检验内单独使用 {label} 校正。"]
-                for row in z['pairwise']: lines+=contrast(row,level)
+                for row in z['pairwise']: lines+=contrast(row,level,response,slope_unit)
             if z.get('adjusted_p') is not None:
                 passes=z["adjusted_p"]<r["alpha"]
                 conclusion="在声明的假设下，数据与零假设不相容" if passes else "当前数据不足以拒绝零假设，仍可能存在有意义的差异"

@@ -41,7 +41,8 @@ def classify(r,rules):
                 r['source']+' unknown metric')
         return ['unknown_metric'],None
     text,u,trace,blocked=repair(r['value'],r['unit'],m)
-    half_text,half_blocked=repair_half(r,u,m,trace)
+    uncertainty=dict(m,codes=m.get('half_codes',m.get('codes',{})))
+    half_text,half_blocked=repair_half(r,m.get('half_unit',u),uncertainty,trace)
     require((text,u,trace)==(r['parsed_value'],r['parsed_unit'],json.loads(r['repairs'])),r['source']+' operation log')
     # Traverse in reverse, checking that every stored intermediate spelling is connected.
     recovered={"unit":u,"value":text}
@@ -114,14 +115,14 @@ def classify(r,rules):
                 r['source']+' uncertainty policy')
         if half_val is not None: flags.append('ambiguous_half')
         elif half_blocked:flags.append('invalid_half')
-        elif not half_text or half_text in m.get('codes',{}): flags.append('missing_half')
+        elif not half_text or half_text in uncertainty.get('codes',{}): flags.append('missing_half')
         else:
             try: half_val=frac(half_text,m)
             except ValueError: flags.append('invalid_half')
             else:
                 sentinels=set()
                 if m.get('numeric_codes'):
-                    for code in m.get('codes',{}):
+                    for code in uncertainty.get('codes',{}):
                         try: sentinels.add(frac(code_spelling(code,m),m))
                         except ValueError: continue
                 if half_val in sentinels: flags.append('missing_half')
@@ -144,7 +145,8 @@ def classify(r,rules):
                     ('unit_map',norm(u)!=norm(m['target'])),('affine',(factor(a),factor(b))!=(1,0))]
     require(r["steps"]=="|".join(k for k,yes in expected_steps if yes),r['source']+' steps')
     if half_val is not None:
-        require(r['uncertainty_half'] and F(r['uncertainty_half'])==abs(factor(a))*half_val,r['source']+' uncertainty half')
+        hu=norm(m['half_unit']) if r.get('half_column') and 'half_unit' in m else norm(u)
+        require(r['uncertainty_half'] and F(r['uncertainty_half'])==abs(factor(factors[hu][0]))*half_val,r['source']+' uncertainty half')
     else:
         require(r['uncertainty_half']=='',r['source']+' uncertainty half')
     if 'min' in m and (v<factor(m['min']) or (v==factor(m['min']) and m.get('open_min'))):flags.append('below_min')
@@ -189,7 +191,11 @@ def verify_qc(log,cfg,events):
         require((v is None and r['candidate']=='') or (v is not None and F(r['candidate'])==v),loc+' candidate')
 
 
-def verify(p):
+def verify(p,src=None,rules=None):
+    if src is not None or rules is not None:
+        require(src is not None and rules is not None,'supply both source and rules')
+        require(Path(src).read_bytes()==(p/'source.snapshot').read_bytes(),'external source differs')
+        require(Path(rules).read_bytes()==(p/'audit/rules.json').read_bytes(),'external rules differ')
     if (p/'manifest.json').exists() and (p/'audit').is_dir():
         from review import check_batch
         verify(p/'audit')
@@ -341,4 +347,6 @@ def verify(p):
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]))
+    if len(sys.argv) not in (2,4):raise SystemExit('verify.py RUN [SOURCE RULES]')
+    verify(*map(Path,sys.argv[1:]))
+    print('Originals verified' if len(sys.argv)==4 else 'Snapshot only')

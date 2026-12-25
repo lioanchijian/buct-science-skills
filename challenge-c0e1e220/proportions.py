@@ -88,6 +88,8 @@ def binary_job(rows,spec,cfg,alpha,out,index,locked,job):
     job.update(unit=y+' = '+event,order=levels,event=event,used=used,n_used=sum(map(len,used)),
                outside=outside,missing=missing,unpaired=[],proportions=reports,
                loss_by_field={k:sum(r[k] is None for r in scope) for k in (g,y)})
+    from inference import check_units
+    check_units(parts,spec,cfg,job)
     table=[[r['events'],r['non_events']] for r in reports]
     with closing(sqlite3.connect(':memory:')) as db, (out/'clean.csv').open(encoding='utf8',newline='') as file:
         db.execute('CREATE TABLE tab (i INTEGER PRIMARY KEY, grp TEXT, y TEXT)')

@@ -86,16 +86,12 @@ def check_palette(colors):
 
 
 def q3(vals):
-    """Inclusive linear-interpolated quartiles, matching draw.stats and verify.check."""
-    s = sorted(vals)
-    n = len(s)
-    if n == 1:
-        return s[0], s[0], s[0]
-    def at(p):
-        z = (n - 1) * p
-        h = int(z)
-        return s[h] + (z - h) * (s[min(n - 1, h + 1)] - s[h])
-    return at(0.25), at(0.5), at(0.75)
+    """Use the same inclusive quartile operations as draw.stats; verification stays independent."""
+    from statistics import quantiles
+    if len(vals)==1:
+        return (vals[0],)*3
+    low,_,high=quantiles(vals,method="inclusive")
+    return low,median(vals),high
 
 
 def _init(c, width, height, dpi, labels):

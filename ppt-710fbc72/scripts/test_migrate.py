@@ -51,6 +51,7 @@ def smoke(d):
     assert chart['series'][0]['values']==[.425,.5525] and chart['series'][0]['number_format']=='0.00%'
     assert chart['title']=='Fig. 1, n = 6' and chart['x_title']=='Exposure (ms)' and chart['tick_format']=='0.00%'
     original=describe_chart(Presentation(src).slides[1].placeholders[2].chart)
+    assert chart['legend_overlay_mode']==original['legend_overlay_mode']=='absent'
     assert chart['data_labels']==original['data_labels'] and chart['data_labels']['show_value']
     assert chart['data_labels']['number_format']=='0.00%' and not chart['data_labels']['number_format_is_linked']
     assert (chart['gap_width'],chart['overlap'])==(94,10)

@@ -189,6 +189,10 @@ def describe_chart(c):
         pos=c.legend._element.find(qn("c:legendPos"))
         d["legend_position_mode"]="absent" if pos is None else ("implicit" if pos.get("val") is None else "explicit")
         d["legend_position"]=int(c.legend.position)
+        # The python-pptx accessor resolves omitted overlay to True.
+        # PowerPoint lays out an omitted overlay differently from an explicit 1.
+        overlay=c.legend._element.find(qn("c:overlay"))
+        d["legend_overlay_mode"]="absent" if overlay is None else ("implicit" if overlay.get("val") is None else "explicit")
         d["legend_inside"]=c.legend.include_in_layout
     if len(c.plots)==1 and hasattr(c.plots[0],"categories"):
         d["data_labels"]=label_spec(c.plots[0])
@@ -267,7 +271,16 @@ def apply_format(chart,spec):
             elif mode=="absent": legend.remove(node)
             else: raise ValueError("Unknown legend position mode")
         if spec.get("legend_inside") is not None:
-            chart.legend.include_in_layout=spec["legend_inside"]
+            mode=spec.get("legend_overlay_mode","explicit")
+            legend=chart.legend._element
+            if mode=="absent":
+                node=legend.find(qn("c:overlay"))
+                if node is not None:legend.remove(node)
+            elif mode in ("implicit","explicit"):
+                node=legend.get_or_add_overlay()
+                if mode=="implicit":node.attrib.pop("val",None)
+                else:node.set("val","1" if spec["legend_inside"] else "0")
+            else:raise ValueError("Unknown legend overlay mode")
     if spec.get("title"):
         chart.has_title=True
         chart.chart_title.text_frame.text=spec["title"]
@@ -323,7 +336,7 @@ def compare_native(spec,actual):
     if (spec.get("legend_position") is not None and
         spec.get("legend_position_mode","explicit")!=actual.get("legend_position_mode")):
         raise ValueError("Chart legend position declaration changed")
-    for key in ("title","unit","x_title","tick_format","tick_format_linked","legend","legend_position","legend_inside",
+    for key in ("title","unit","x_title","tick_format","tick_format_linked","legend","legend_position","legend_inside","legend_overlay_mode",
                 "reverse_x","reverse_y","gap_width","overlap","plot_markers"):
         if key in spec and spec[key]!=actual.get(key):
             raise ValueError("Chart readback changed "+key)

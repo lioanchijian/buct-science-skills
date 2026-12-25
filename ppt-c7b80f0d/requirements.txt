@@ -2,3 +2,5 @@ python-pptx>=1.0.0,<1.1
 PyMuPDF>=1.23,<2
 Pillow>=9,<13
 lxml>=4.9,<7
+jsonschema>=4.4,<5
+openpyxl>=3,<4

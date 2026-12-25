@@ -111,6 +111,23 @@ def report_text(q,manifest,ledger):
     return "\n".join(lines)
 
 
+def originals(layout,recs):
+    keep=layout.get('preserve_columns',False)
+    if keep is False:return {}
+    fields=list(dict.fromkeys(k for r in recs for k in r))
+    if isinstance(keep,list):
+        require(len(keep)==len(set(keep)) and set(keep)<=set(fields),'requested original columns')
+        fields=keep
+    else:require(keep is True,'preserve_columns must be true or a field list')
+    used=set(wide_fields(layout))
+    names={}
+    for k in fields:
+        label=k
+        while label in used:label='raw__'+label
+        names[k]=label;used.add(label)
+    return names
+
+
 def export_batch(folder,m,cfg):
     layout=cfg["layout"]
     lineage=links(folder)
@@ -123,7 +140,15 @@ def export_batch(folder,m,cfg):
                                        raw_key=json_line(l["raw_key"]),key=r["key"]))
         for suffix in COLUMNS: item[l["column"]+"__"+suffix]=r[suffix]
     out=list(wide.values())
-    save(folder/"records.csv",wide_fields(layout),out)
+    from table import records,scalar
+    recs=list(records(folder/'source.snapshot',layout)) if layout.get('preserve_columns') else []
+    raw=originals(layout,recs)
+    if raw:
+        require(len(recs)==len(out),'raw count')
+        for row,rec in zip(out,recs):
+            row.update({label:scalar(rec.get(k)) for k,label in raw.items()})
+        m['raw_columns']=raw
+    save(folder/"records.csv",list(raw.values())+wide_fields(layout),out)
     save(folder/"changes.csv",headers,[r for r in log if changed(r)])
     m.update(record_summary(out,layout))
     q=read(folder/"audit/quality.json")
@@ -148,12 +173,14 @@ def check_batch(folder):
     headers,log=rows(folder/"audit/ledger.csv")
     lineage=links(folder)
     columns,wide=rows(folder/"records.csv")
-    require(columns==wide_fields(layout),"wide columns")
+    rawcols=originals(layout,list(records(folder/'source.snapshot',layout)) if layout.get('preserve_columns') else [])
+    require(m.get('raw_columns',{})==rawcols and columns==list(rawcols.values())+wide_fields(layout),'wide columns')
     pos=0
     count=0
     for count,rec in enumerate(records(folder/"source.snapshot",layout),1):
         require(count<=len(wide),"missing row")
         item=wide[count-1]
+        require(all(item[name]==scalar(rec.get(k)) for k,name in rawcols.items()),'unmapped input column changed')
         raw=[scalar(rec[k]) for k in layout["keys"]]
         keyparts=[layout.get("aliases",{}).get(k,{}).get(x,x) for k,x in zip(layout["keys"],raw)]
         key=json_line(keyparts) if all(x.strip() for x in raw+keyparts) else ""

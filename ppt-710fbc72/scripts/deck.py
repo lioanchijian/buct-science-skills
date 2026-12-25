@@ -42,6 +42,7 @@ def inventory(s):
     d=dict(id=s.shape_id,name=s.name,pt=box(s),text=text_of(s))
     if s.has_table:
         d['table_grid']=grid_info(s.table)
+        d['table_cells']=[[cell.text for cell in row.cells] for row in s.table.rows]
     if s._element.tag==qn('p:pic'):
         nv=s._element.find('.//'+qn('p:cNvPr'))
         d['alt']=nv.get('descr','') if nv is not None else ''
@@ -149,7 +150,13 @@ def bind(slot,shape):
     nv.append(copy.deepcopy(ph))
     e.getparent().remove(e)
 
+from retain import transfer,graph_hash
+
 def insert(sl,b,slot,rect):
+    if 'native' in b:
+        obj=transfer(sl,b['native'],rect)
+        if slot is not None and 'box' not in b:bind(slot,obj)
+        return obj
     if 'text' in b:
         if slot is not None and 'box' not in b:
             obj=slot
@@ -255,6 +262,7 @@ def make(p,page,issues,checks=None):
     elif not any(b.get('text')==page['title'] for b in page['blocks']):
         raise ValueError('No title slot. Place title explicitly in blocks.')
     used=set()
+    transferred=[]
     for b in page['blocks']:
         slot=None
         if 'slot' in b:
@@ -273,9 +281,17 @@ def make(p,page,issues,checks=None):
             rect=tuple(Pt(float(k)) for k in b['abs_pt'])
             issues.append('Free placement: '+b['reason'])
         obj=insert(sl,b,slot,rect)
+        if 'native' in b:transferred.append((b['native'],obj))
         if b.get('notation'):checks.append((obj.shape_id,None,b['notation']))
         for cell in b.get('cell_notation',[]):
             checks.append((obj.shape_id,cell['cell'],cell['notation']))
+    ids={(source['page'],source['id']):ob.shape_id for source,ob in transferred}
+    for source,ob in transferred:
+        for name in ('a:stCxn','a:endCxn'):
+            for endpoint in ob._element.iter(qn(name)):
+                dest=ids.get((source['page'],int(endpoint.get('id'))))
+                if dest is None:raise ValueError('Unmapped connector endpoint')
+                endpoint.set('id',str(dest))
     for k,slot in slots.items():
         if k not in used and not (title is not None and title.shape_id==slot.shape_id):
             e=slot._element
@@ -284,11 +300,14 @@ def make(p,page,issues,checks=None):
         footers(sl,page['fields'],len(p.slides),issues)
     return sl
 
+from evidence import located,match_glyphs
+
 def sources(page,issues):
     rows=[]
     if not page['sources']:
         raise ValueError('Every page requires evidence')
-    for src in page['sources']:
+    for original in page['sources']:
+        src={k:v for k,v in original.items() if not k.startswith('evidence_') and k not in ('quote_check','location_check')}
         if not all(isinstance(src.get(k),str) and src[k].strip() for k in ('file','loc','supports')):
             raise ValueError('Supply file, loc and supports for every source')
         f=Path(src['file'])
@@ -313,12 +332,21 @@ def sources(page,issues):
                     location='rectangle_in_bounds'
                 if src.get('quote'): raw=pg.get_text(clip=clip if 'rect' in src else None)
         elif src.get('quote') and f.suffix.lower() in ['.csv','.txt','.md','.json','.tsv']:
-            raw=f.read_text(encoding='utf-8-sig')
+            raw,location=located(src,f)
+        if raw is None:
+            status='unverified'
+            issues.append('Unverified source location or quotation '+src['loc'])
         if raw is not None:
             quote=norm(src['quote'])
             check=(r'(?<!\d[.,])(?<![\d+\-−])' if quote and quote[0].isdigit() else '')+re.escape(quote)
             if quote and quote[-1].isdigit(): check+=r'(?!\d|[.,]\d)'
             status='matched' if quote and re.search(check,norm(raw)) else 'check_quote'
+            if status=='matched' and re.search(r'\d',src['quote']):
+                from glyph_regions import normalized as exact
+                if exact(src['quote']) not in exact(raw):status='check_quote'
+            if location=='page_in_bounds' and status=='matched':
+                if norm(raw).count(quote)!=1:status='unverified'
+                else:location='unique_on_page'
             if status!='matched': issues.append('Verify extract at '+src['loc'])
         fingerprint=digest(f)
         if src.get('sha256') and src['sha256']!=fingerprint:
@@ -387,26 +415,20 @@ def render(src,folder,p):
         # Optional desktop path for a trusted, locally produced presentation.
         # Close only the read-only file opened here, never the user's application.
         if os.name!='nt': raise ValueError('PowerPoint export requires Windows')
-        from win32com.client.dynamic import Dispatch
-        app=Dispatch('PowerPoint.Application')
+        from runtime_budget import export_ppt
         path=folder/'talk.pdf'
-        if path.exists(): raise FileExistsError('Use a new render folder')
-        presentation=app.Presentations.Open(str(src.resolve()),-1,0,0)
-        try:
-            presentation.SaveAs(str(path.resolve()),32)
-            version='Microsoft PowerPoint '+str(app.Version)
-        finally:
-            presentation.Close()
+        version=export_ppt(src,path)
         return inspect_export(path,folder,p,version)
+    from runtime_budget import remaining,record
     office=shutil.which('soffice') or shutil.which('libreoffice')
     if not office:
         return dict(state='unavailable',reason='LibreOffice missing')
     import fitz
     with tempfile.TemporaryDirectory() as tmp:
-        version=subprocess.check_output([office,'--version'],timeout=15,text=True).strip()
+        version=subprocess.check_output([office,'--version'],timeout=remaining(15,4),text=True).strip()
         cmd=[office,'-env:UserInstallation='+(Path(tmp)/'profile').as_uri(),'--headless',
              '--convert-to','pdf','--outdir',tmp,str(src.resolve())]
-        run=subprocess.run(cmd,capture_output=True,timeout=100,text=True)
+        run=subprocess.run(cmd,capture_output=True,timeout=remaining(100,4),text=True)
         export=Path(tmp)/(src.stem+'.pdf')
         if run.returncode or not export.exists():
             raise RuntimeError((run.stdout+run.stderr)[-500:])
@@ -431,11 +453,46 @@ def light(rgb):
     return .2126*x[0]+.7152*x[1]+.0722*x[2]
 
 
+def uniform_backdrop(page,rect,bg,fg,samples,cache):
+    """Exclude glyph antialiasing only with independent evidence of a solid PDF backdrop."""
+    import fitz
+    if page.rotation or fg==bg:return False
+    try:
+        if 'log' not in cache:
+            cache['log']=page.get_bboxlog()
+            cache['paths']={v['seqno']:v for v in page.get_drawings()}
+        text_count=0
+        fill_count=0
+        for seq,(op,box,*_) in enumerate(cache['log']):
+            if not rect.intersects(box):continue
+            if op=='fill-text':
+                text_count+=1
+                continue
+            if op!='fill-path' or text_count:return False
+            item=cache['paths'][seq]
+            if item['fill_opacity']!=1 or len(item['items'])!=1:return False
+            path=item['items'][0]
+            if path[0]!='re' or not path[1].contains(rect):return False
+            if tuple(round(c*255) for c in item['fill'])!=bg:return False
+            fill_count+=1
+        if text_count!=1 or not fill_count:return False
+        # Every sampled pixel must lie on the RGB segment between ink and paper.
+        axis=max(range(3),key=lambda i:abs(fg[i]-bg[i]))
+        for color in samples:
+            t=(color[axis]-bg[axis])/(fg[axis]-bg[axis])
+            if not 0<=t<=1 or any(abs(c-(b+t*(f-b)))>2 for c,b,f in zip(color,bg,fg)):
+                return False
+        return True
+    except (AttributeError,IndexError,TypeError,ValueError,KeyError,RuntimeError):
+        return False
+
+
 def review_print(page,bitmap,spans):
     """Contrast is a screening estimate. Never recolor scientific data automatically."""
     import fitz
     from collections import Counter
     result=dict(checked=0,low_contrast=[],mixed_background=[],outside=[],unmeasured=0)
+    cache={}
     sx=bitmap.width/page.rect.width
     sy=bitmap.height/page.rect.height
     for s in spans:
@@ -456,14 +513,27 @@ def review_print(page,bitmap,spans):
                 x=int((rect.x0+(i+.5)*rect.width/12)*sx)
                 y=int((rect.y0+(j+.5)*rect.height/7)*sy)
                 samples[bitmap.pixel(min(x,bitmap.width-1),min(y,bitmap.height-1))[:3]]+=1
-        bg,n=samples.most_common(1)[0]
-        if n<.5*84 or s.get('alpha',255)!=255:
-            result['mixed_background'].append(info)
-            continue
         fg=tuple((s['color']>>shift)&255 for shift in (16,8,0))
-        a,b=sorted([light(bg),light(fg)])
-        ratio=(b+.05)/(a+.05)
         threshold=3 if s['size']>=18 or (s.get('flags',0)&16 and s['size']>=14) else 4.5
+        # Do not let a bright patch or dense strokes conceal a second, lower-contrast fill.
+        bg,n=samples.most_common(1)[0]
+        plausible=[color for color,freq in samples.most_common() if freq>=6 and color!=fg]
+        if bg==fg:plausible.append(bg)
+        if (len(plausible)>1 and n>=42 and s.get('alpha',255)==255
+                and uniform_backdrop(page,rect,bg,fg,samples,cache)):
+            plausible=[bg]
+        ratios=[]
+        for color in plausible:
+            a,b=sorted([light(color),light(fg)])
+            ratios.append(((b+.05)/(a+.05),color))
+        mixed=(n<42 or len(plausible)>1 or s.get('alpha',255)!=255)
+        if mixed:
+            result['mixed_background'].append(dict(info,background_samples=n,threshold=threshold,
+                sampled_ratios=[round(x[0],3) for x in ratios]))
+        if not ratios or s.get('alpha',255)!=255:
+            result['unmeasured']+=1
+            continue
+        ratio,bg=min(ratios)
         result['checked']+=1
         if ratio<threshold:
             result['low_contrast'].append(dict(info,ratio=round(ratio,3),threshold=threshold,
@@ -481,24 +551,18 @@ def inspect_export(path,folder,p,version):
             bitmap.save(str(folder/name))
             raw=norm(pg.get_text())
             spans=[s for b in pg.get_text('dict',flags=0)['blocks'] for l in b.get('lines',[]) for s in l['spans']]
-            lost=[]
-            if i<len(p.slides):
-                for ob in leaves(p.slides[i].shapes):
-                    pieces=text_of(ob).replace(' | ','\n').splitlines()
-                    if ob.has_chart:
-                        desc=describe_chart(ob.chart)
-                        pieces+=[desc[k] for k in ('title','unit','x_title') if desc.get(k)]
-                        pieces.extend(desc.get('categories',[]))
-                    for piece in pieces:
-                        if norm(piece) and norm(piece) not in raw:
-                            lost.append([ob.shape_id,piece])
-            audit.append(dict(png=name,sha256=digest(folder/name),missing_text_candidates=lost,
+            lost,matched=match_glyphs(pg,p,i,text_of,describe_chart,norm) if i<len(p.slides) else ([],[])
+            audit.append(dict(png=name,sha256=digest(folder/name),missing_text_candidates=lost,object_checks=matched,
+                              unresolved=[m for m in matched if m.get('status')=='review'],
                               legibility=review_print(pg,bitmap,spans),fonts=sorted({s['font'] for s in spans}),
                               ink_rgb=sorted({'#%06X'%s['color'] for s in spans if isinstance(s.get('color'),int)}),
                               min_pt=min((round(s['size'],1) for s in spans),default=None),
                               images=len(pg.get_image_info()),page_pt=list(pg.rect)))
     return dict(state='exported' if len(audit)==len(p.slides) else 'page_count_mismatch',
-                pdf='talk.pdf',office=version,sha256=digest(path),pages=audit)
+                object_review='review' if len(audit)!=len(p.slides) or any(
+                    r['missing_text_candidates'] or r.get('unresolved') or r['legibility']['low_contrast'] or r['legibility']['outside'] for r in audit) else 'matched',
+                pdf='talk.pdf',office=version,sha256=digest(path),pages=audit,
+                deck_sha256=digest(Path(path).with_suffix('.pptx')) if Path(path).with_suffix('.pptx').is_file() else None)
 
 def build(planfile,output,skip=False):
     start=time.monotonic()
@@ -523,6 +587,15 @@ def build(planfile,output,skip=False):
         refs=sources(page,issues)
         notation_checks.append([])
         sl=make(p,page,issues,notation_checks[-1])
+        if page.get('center_reason'):
+            title=sl.shapes.title
+            if title is None:raise ValueError('Need a title slot to center this layout')
+            dx=round((p.slide_width-title.width)/2-title.left)
+            for shape in sl.shapes:
+                if shape.left is None or not (0<=shape.left+dx<=p.slide_width-shape.width):
+                    raise ValueError('Authorized alignment would exceed the slide boundary')
+                shape.left,shape.top,shape.width,shape.height=shape.left+dx,shape.top,shape.width,shape.height
+            page['applied_shift_pt']=dx/12700
         annotate(sl,page,refs)
         index.append(dict(page=i,role=page['role'],claim=page['claim'],sources=refs,
                           seconds=page['seconds'],issues=issues,uncertainty=page.get('uncertainty',[])))
@@ -539,11 +612,13 @@ def build(planfile,output,skip=False):
         if len(planned)!=len(native): raise ValueError('Table count after save')
         for spec,table in zip(planned,native):
             verify_grid(table,spec)
-        specs=[b['chart'] for b in pages[i]['blocks'] if 'chart' in b]
+        specs=[b['chart'] if 'chart' in b else b['native'] for b in pages[i]['blocks'] if 'chart' in b or b.get('native',{}).get('chart_digest')]
         saved=[s.chart for s in sl.shapes if s.has_chart]
         if len(saved)!=len(specs): raise ValueError('Chart count after save')
         for spec,ch in zip(specs,saved):
-            compare_native(spec,describe_chart(ch))
+            if spec.get('chart_digest'):
+                if graph_hash(ch.part)!=spec['chart_digest']:raise ValueError('Native chart or dependency changed')
+            else:compare_native(spec,describe_chart(ch))
         if not notes(sl):
             raise ValueError('Notes missing after save')
     number_summary=attach_numbers(index)

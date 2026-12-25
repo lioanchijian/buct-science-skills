@@ -91,11 +91,61 @@ def fingerprint(path, cfg):
     return read(path, cfg)[1]["sha256"] if cfg.get("table") else sha(path)
 
 
-def reconcile(rows, cfg, home):
+class SourceWatch:
+    """Connection-local change counters guard intermediate stages, never final acceptance."""
+    def __init__(self,stack,retain):
+        self.stack=stack
+        self.retain=retain
+        self.entries={}
+        self.snapshots={}
+
+    @staticmethod
+    def stamp(f,db):
+        # data_version only has meaning for successive reads on this SAME connection.
+        stat=f.stat()
+        row=db.execute("PRAGMA data_version").fetchone()
+        if not row:raise ValueError('SQLite data_version unavailable')
+        return (stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,row[0])
+
+    def register(self,key,path,cfg):
+        if not path:return None
+        path=Path(path)
+        if not cfg.get('table'):
+            tag=sha(path)
+            self.entries[key]=(path,cfg,tag,None,None)
+            return tag
+        db=self.stack.enter_context(closing(sqlite3.connect(
+            path.resolve(strict=True).as_uri()+'?mode=ro',uri=True,isolation_level=None)))
+        db.execute("pragma query_only=on")
+        db.execute("pragma trusted_schema=off")
+        before=self.stamp(path,db)
+        data,info=read(path,cfg)
+        if self.stamp(path,db)!=before:
+            raise ValueError("database changed while reading "+key)
+        if self.retain:self.snapshots[key]=(data,info)
+        self.entries[key]=(path,cfg,info['sha256'],db,before)
+        return info['sha256']
+
+    def check(self):
+        for key,(path,cfg,prior,db,stamp) in self.entries.items():
+            if db is None:
+                if sha(path)!=prior:return False
+                continue
+            current=self.stamp(path,db)
+            if current==stamp:continue
+            # File replacement, concurrent changes and edits to this table invalidate reuse.
+            if current[:2]!=stamp[:2]:return False
+            if fingerprint(path,cfg)!=prior or self.stamp(path,db)!=current:return False
+            # A write only to an unrelated table need not discard the result.
+            self.entries[key]=(path,cfg,prior,db,current)
+        return True
+
+
+def reconcile(rows, cfg, home, snapshot=None):
     """Compare the full row multiset in a second representation, without joining."""
     other = cfg["mirror"]
     target = Path(home) / other["path"]
-    mirror, info = read(target, other)
+    mirror, info = snapshot if snapshot is not None else read(target, other)
     mapping = other.get("map", {k:k for k in rows[0]})
     if (set(mapping) != set(rows[0]) or len(set(mapping.values())) != len(mapping)
             or set(mapping.values()) != set(mirror[0])):

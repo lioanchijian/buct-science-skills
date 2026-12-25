@@ -4,8 +4,8 @@ from collections import Counter
 from pathlib import Path
 from statistics import mean, median, stdev
 from math import isclose, fsum
-from contextlib import closing
-from source import read, save, sha, prepare, by_group, reconcile, fingerprint
+from contextlib import closing, ExitStack
+from source import read, save, sha, prepare, by_group, reconcile, SourceWatch
 from draw import render, stats
 from svg_review import review
 from lookup import align, content_id
@@ -26,8 +26,9 @@ def write_table(file, rows):
         wr.writerows(rows)
 
 
-def ingest(src, home, c, out):
-    data, info = read(src, c)
+def ingest(src, home, c, out, snapshots=None):
+    snapshots={} if snapshots is None else snapshots
+    data,info=snapshots.pop('data',None) or read(src,c)
     info['snapshot_sha256']=content_id(data)
     save(out / "snapshot.json", data)
     save(out / "profile.json", info)
@@ -35,13 +36,13 @@ def ingest(src, home, c, out):
     if expected is not None and len(data) != expected:
         raise ValueError("unexpected input size, check release and import settings")
     if c.get("mirror"):
-        compare=reconcile(data,c,home)
+        compare=reconcile(data,c,home,snapshots.pop('mirror',None))
         save(out/"comparison.json",compare)
         if not compare["match"]:
             raise ValueError("mirror differs, see comparison.json in incomplete directory")
     if c.get('lookup'):
         rule=c['lookup']
-        right,meta=read(Path(home)/rule['path'],rule)
+        right,meta=snapshots.pop('lookup',None) or read(Path(home)/rule['path'],rule)
         joined,links=align(data,right,rule)
         meta['snapshot_sha256']=content_id(right)
         save(out/'lookup_rows.json',right)
@@ -105,7 +106,7 @@ def compute(cleaned, c, out):
         db.execute("create table audit (i integer primary key,g text not null,v real not null)")
         db.executemany(
             "insert into audit values (?,?,?)",
-            [(r["index"], r["group"], r["y"]) for r in csv.DictReader(f)],
+            [(int(r["index"]), r["group"], float(r["y"])) for r in csv.DictReader(f)],
         )
         query = "select g,count(*),avg(v),min(v),max(v) from audit group by g order by g"
         rows = {k: [n, m, lo, hi] for k, n, m, lo, hi in db.execute(query)}
@@ -235,6 +236,12 @@ def report(raw, cleaned, analysis, fig, c, out):
 
 
 def run(src, cfg, root):
+    with ExitStack() as stack:
+        watch=SourceWatch(stack,retain=not (root/"01_input").exists())
+        return _run(src,cfg,root,watch)
+
+
+def _run(src,cfg,root,watch):
     cfg_hash = sha(cfg)
     c = json.loads(cfg.read_text(encoding="utf-8-sig"))
     signature = root / "run.json"
@@ -246,7 +253,7 @@ def run(src, cfg, root):
     mirror=cfg.parent/c["mirror"]["path"] if c.get("mirror") else None
     lookup=cfg.parent/c["lookup"]["path"] if c.get("lookup") else None
     identity = dict(
-        data=fingerprint(src,c),
+        data=watch.register("data",src,c),
         name=src.name,
         config=cfg_hash,
         config_content=content_id(c),
@@ -255,8 +262,8 @@ def run(src, cfg, root):
         matplotlib=matplotlib.__version__,
         pillow=PIL.__version__,
         sqlite=sqlite3.sqlite_version, numpy=numpy.__version__,
-        mirror=fingerprint(mirror,c["mirror"]) if mirror else None,
-        lookup=fingerprint(lookup,c["lookup"]) if lookup else None,
+        mirror=watch.register("mirror",mirror,c["mirror"]) if mirror else None,
+        lookup=watch.register("lookup",lookup,c["lookup"]) if lookup else None,
     )
     if "welch" in c:
         import scipy
@@ -287,10 +294,8 @@ def run(src, cfg, root):
         return {p.name: sha(p) for p in sorted(path.iterdir()) if p.name != "checkpoint.json"}
 
     def unchanged():
-        if (cfg_hash != sha(cfg) or fingerprint(src,c) != identity["data"] or
-                any(sha(Path(__file__).with_name(k))!=v for k,v in code.items()) or
-                (lookup and fingerprint(lookup,c["lookup"]) != identity["lookup"]) or
-                (mirror and fingerprint(mirror,c["mirror"]) != identity["mirror"])):
+        if (cfg_hash != sha(cfg) or not watch.check() or
+                any(sha(Path(__file__).with_name(k))!=v for k,v in code.items())):
             raise ValueError("input changed during execution; use a new output root")
 
     for dest, fn, args in stages:
@@ -303,7 +308,8 @@ def run(src, cfg, root):
                 action = "verified-reuse"
             else:
                 tmp.mkdir()
-                fn(*args, c, tmp)
+                if dest==raw:fn(*args,c,tmp,snapshots=watch.snapshots)
+                else:fn(*args,c,tmp)
                 if dest == raw:
                     if (load(tmp/"profile.json")["sha256"] != identity["data"] or
                         (lookup and load(tmp/"lookup_profile.json")["sha256"] != identity["lookup"]) or
@@ -326,6 +332,7 @@ def run(src, cfg, root):
     from verify import verify
     try:
         verify(root,src,cfg)
+        unchanged()
     except Exception as exc:
         save(root/"state.json",events+[dict(stage="verification",state="failed",error=str(exc))])
         raise

@@ -15,6 +15,70 @@ def load(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
 
 
+def verify_deletions(model,x,y,alpha):
+    from scipy.stats import rankdata
+    diag=model.get('leave_one_out')
+    if len(x)+len(y)>400:
+        require(diag and diag.get('limitation'),'missing sensitivity limit')
+        return
+    kind=model['test']
+    def calc(a,b):
+        n,m=len(a),len(b)
+        if kind=='Mann-Whitney U':
+            U=sum(rankdata(np.r_[a,b])[:n])-n*(n+1)/2
+            effect=2*U/(n*m)-1
+            p=stats.mannwhitneyu(b,a,alternative='two-sided').pvalue if min(n,m)>=2 and np.ptp(np.r_[a,b]) else None
+            return effect,p
+        origin=a[0]
+        delta=statistics.mean(a-origin)-statistics.mean(b-origin)
+        if min(n,m)<2:return delta,None
+        u,v=statistics.variance(a-origin),statistics.variance(b-origin)
+        if u+v==0:return delta,None
+        if kind=='pooled t':
+            df=n+m-2
+            se2=((n-1)*u+(m-1)*v)/df*(1/n+1/m)
+        else:
+            se2=u/n+v/m
+            df=se2**2/((u/n)**2/(n-1)+(v/m)**2/(m-1))
+        return delta,2*stats.t.sf(abs(delta)/math.sqrt(se2),df)
+    effect,_=calc(x,y)
+    require(np.isclose(effect,model['estimate']),'wrong effect')
+    vals=[calc(x[np.arange(len(x))!=i],y) for i in range(len(x))]
+    vals.extend(calc(x,y[np.arange(len(y))!=j]) for j in range(len(y)))
+    est=[t for t,_ in vals]
+    ps=[p for _,p in vals if p is not None and np.isfinite(p)]
+    require(diag and diag['n_dropped']==len(vals) and diag['p_valid']==len(ps),'deletion coverage')
+    require(np.allclose(diag['estimate_range'],[min(est),max(est)]) and
+            np.isclose(diag['max_abs_estimate_shift'],max(abs(v-effect) for v in est)),'wrong sensitivity')
+    require(np.allclose(diag['p_range'],[min(ps),max(ps)]) if ps else diag['p_range'] is None,'wrong deletion p')
+    expected=bool(min(ps)<=alpha<max(ps)) if len(ps)==len(vals) else None
+    require(diag['p_changes_sign'] is expected,'wrong sensitivity status')
+
+
+def verify_rank_p(m,x,y):
+    import itertools
+    perm=m.get('permutation')
+    if not perm:
+        expected=stats.spearmanr(x,y)[1]
+        if abs(m['estimate'])>=1-8*np.finfo(float).eps:require(m['p'] is None,'boundary')
+        else:require(np.isclose(m['p'],expected),'Spearman asymptotic p')
+        return
+    pairs=sorted(zip(x,y))
+    u,v=[np.rint(2*(stats.rankdata(col)-(len(x)+1)/2)).astype('int64') for col in zip(*pairs)]
+    target=abs(int(np.sum(u*v)))
+    n=perm['draws']
+    if perm['method']=='exact':
+        require(len(x)<=9 and n==math.factorial(len(x)),'invalid permutation count')
+        hits=sum(abs(sum(a*b for a,b in zip(u.tolist(),p)))>=target for p in itertools.permutations(v.tolist()))
+        expected=hits/n
+    else:
+        require(perm['method']=='monte_carlo' and 999<=n<=1000000 and n*len(x)<=100000000,'permutation scope')
+        rand=np.random.default_rng(perm['seed'])
+        hits=sum(abs(int(np.sum(u*v[rand.permutation(len(x))])))>=target for _ in range(n))
+        expected=(hits+1)/(n+1)
+    require(perm['extreme']==hits and m['p']==perm['p']==expected,'Spearman permutation count or p')
+
+
 def check_model(job,rows,fields,alpha=.05):
     """Use independent SciPy tests and a direct HC3 sandwich calculation."""
     model=job.get('result')
@@ -25,15 +89,47 @@ def check_model(job,rows,fields,alpha=.05):
     samples=[np.array([float(r[spec['y']]) for r in g]) for g in groups]
     def close(actual,reference):
         require(np.isclose(actual,reference,rtol=1e-7,atol=1e-11),'numerical disagreement at job '+str(job['index']))
+    def limits(actual,expected):
+        require(isinstance(actual,(list,tuple)) and len(actual)==2 and actual[0]<=actual[1],
+                'missing or reversed interval at job '+str(job['index']))
+        for x,y in zip(actual,expected):close(x,y)
+    def t_limits(actual,point,se,df):
+        half=stats.t.isf(alpha/2,df)*se
+        limits(actual,[point-half,point+half])
     for array,d in zip(samples,job['descriptive']):
         require(len(array)==d['n'],'group size')
         close(statistics.mean(array),d['mean'])
         if len(array)>1:close(statistics.stdev(array),d['sd'])
     kind=model['test']
+    if kind in ('welch t','pooled t','Mann-Whitney U'):
+        verify_deletions(model,*samples,alpha)
+        if kind=='Mann-Whitney U':
+            u,p=stats.mannwhitneyu(*samples,alternative='two-sided')
+            close(model['p'],p)
+            close(model['stat'],u)
+            close(model['estimate'],2*u/(len(samples[0])*len(samples[1]))-1)
+            return kind
     if kind in ('welch t','pooled t'):
         a,b=samples
         offset=a[0]
-        close(model['estimate'],np.mean(a-offset)-np.mean(b-offset))
+        effect=statistics.mean(a-offset)-statistics.mean(b-offset)
+        close(model['estimate'],effect)
+        n,m=len(a),len(b)
+        va,vb=statistics.variance(a-offset),statistics.variance(b-offset)
+        d=n+m-2
+        pooled=((n-1)*va+(m-1)*vb)/d
+        if kind=='welch t':
+            se=math.hypot(math.sqrt(va/n),math.sqrt(vb/m))
+            p1=(va/n)/(se*se)
+            df=1/(p1**2/(n-1)+(1-p1)**2/(m-1))
+        else:
+            se=math.sqrt(pooled*(1/n+1/m))
+            df=d
+        close(model['se'],se)
+        close(model['df'],df)
+        t_limits(model['ci'],effect,se,df)
+        correction=math.exp(math.lgamma(d/2)-math.lgamma((d-1)/2))/math.sqrt(d/2)
+        close(model['hedges_g'],effect*correction/math.sqrt(pooled))
         t,p=stats.ttest_ind(a-offset,b-offset,equal_var=kind=='pooled t')
         close(model['stat'],t)
         close(model['p'],p)
@@ -77,13 +173,25 @@ def check_model(job,rows,fields,alpha=.05):
         x=np.array([float(r[spec['x']]) for r in groups[0]])
         r=stats.pearsonr(stats.rankdata(x),stats.rankdata(samples[0]))[0]
         close(model['estimate'],r)
-        return 'Spearman coefficient'
+        verify_rank_p(model,x,samples[0])
+        return 'Spearman coefficient and p'
     elif kind=='Pearson':
         x=np.array([float(r[spec['x']]) for r in groups[0]])
         y=samples[0]
         fit=stats.linregress(x-x[0],y-y[0])
         close(model['estimate'],fit.rvalue)
         close(model['OLS']['slope'],fit.slope)
+        close(model['OLS']['R2'],fit.rvalue**2)
+        close(model['df'],len(x)-2)
+        if model.get('p') is not None:
+            close(model['p'],stats.pearsonr(x-x[0],y-y[0])[1])
+            t_limits(model['OLS']['slope_ci'],fit.slope,fit.stderr,len(x)-2)
+            r=fit.rvalue
+            shift=stats.norm.isf(alpha/2)/math.sqrt(len(x)-3)
+            limits(model['ci'],[math.tanh(math.atanh(r)+sign*shift) for sign in (-1,1)])
+        else:
+            require(abs(fit.rvalue)>1-1e-12 and model.get('ci') is None and model['OLS']['slope_ci'] is None,
+                    'missing correlation inference on nondegenerate input')
     elif kind=='Adjusted OLS (HC3)':
         vectors=[np.ones(len(groups[0]))]
         for k in [spec['x'],*spec['adjust']]:
@@ -103,7 +211,22 @@ def check_model(job,rows,fields,alpha=.05):
         stderr=np.sqrt(np.sum((inv[1]*(y-X@beta)/(1-h))**2))/norm[1]
         close(model['estimate'],beta[1]/norm[1])
         close(model['se'],stderr)
-        close(model['p'],2*stats.t.sf(abs(beta[1]/norm[1]/stderr),len(y)-X.shape[1]))
+        df=len(y)-X.shape[1]
+        effect=beta[1]/norm[1]
+        close(model['p'],2*stats.t.sf(abs(effect/stderr),df))
+        close(model['stat'],effect/stderr)
+        close(model['df'],df)
+        t_limits(model['ci'],effect,stderr,df)
+        centered_y=y-statistics.mean(y)
+        resid=y-X@beta
+        rsq=1-(resid@resid)/(centered_y@centered_y)
+        close(model['R2'],rsq)
+        close(model['adjusted_R2'],1-(1-rsq)*(len(y)-1)/df)
+        close(model['max_leverage'],max(h))
+        raw=np.asarray(vectors[1])
+        crude=stats.linregress(raw,y).slope
+        close(model['crude_slope'],crude)
+        require(model['sign_reversal']==bool(effect*crude<0),'incorrect adjustment direction')
     else:return None
     return kind
 

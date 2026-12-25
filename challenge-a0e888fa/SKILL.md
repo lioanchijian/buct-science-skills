@@ -52,3 +52,9 @@ description: 按数据字典、指标单位和质控工单清洗已发表的科�
     python -B "$S/deliver.py" /input/case.json final.json /app/output --from /app/work/handoff cleaned.csv changes.csv quality.md
 
 脚本核对声明、路径和文件后写出 result.json，未涵盖的契约与自由文本要求需要逐条复查。出错时保留真实部分结果和原因，不能猜测评分。
+
+## 最终文件检查
+
+优先使用 deliver.py 的 --from 参数，只收集契约指定的成品到空目录。验证需要 jsonschema 4.4 或以上版本。涉及图像、PDF、幻灯片、工作簿或 Word 时分别准备 Pillow、PyMuPDF、python-pptx、openpyxl、python-docx。缺库或校验失败时保持待核验状态。文件引用用契约的 path 类型、file-path 格式或 x-artifact 标记，普通字符串保留原意。成功读取文件后仍须检查科学内容与成品渲染。
+
+layout.preserve_columns 设 true 保留全部原始列，也可给列名列表。与审计字段重名时加 raw__ 前缀。分列半宽可在对应 metric 里指定 half_unit、half_codes，按单位词典中的比例绝对值换算。运行 verify.py 运行目录 原表 规则文件 对照两份原件。

@@ -43,6 +43,13 @@ def review(path, marks):
     def stroke(node):
         style={k.strip():v.strip() for k,v in (item.split(':',1) for item in node.get('style','').split(';') if ':' in item)}
         return style.get('stroke',node.get('stroke','')).lower()
+    def series_stroke(node,expected):
+        # Matplotlib draws hollow marks. The fill must not mask a wrong edge.
+        style={k.strip():v.strip() for k,v in (item.split(':',1) for item in node.get('style','').split(';') if ':' in item)}
+        width=style.get('stroke-width',node.get('stroke-width','1'))
+        match=re.fullmatch(r'([+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?:px|pt)?',width)
+        require(match and float(match[1])>0,'invisible or unsupported stroke width')
+        return stroke(node)==expected.lower()
     checked=set()
     def fixed_geometry(node):
         # Matplotlib writes untransformed page coordinates for these specific objects.
@@ -100,7 +107,7 @@ def review(path, marks):
             for marker in group.iter(SVG+'use'):
                 ref=marker.get('{http://www.w3.org/1999/xlink}href',marker.get('href',''))[1:]
                 require(stroke(nodes[ref]) in ('',s['color'].lower()),'marker definition stroke mismatch')
-            require(all(s["color"].lower() in e.get("style","").lower() for e in group.iter(SVG+"use")),
+            require(all(series_stroke(e,s["color"]) for e in group.iter(SVG+"use")),
                     "marker color")
         if kind=="interval":
             dot=nodes.get("median-"+str(j))
@@ -110,7 +117,7 @@ def review(path, marks):
         if kind=="scatter":
             require(not paths,"unexpected connecting lines")
             continue
-        require(len(paths)==1 and s["color"].lower() in paths[0].get("style","").lower(), "stroke or series color")
+        require(len(paths)==1 and series_stroke(paths[0],s["color"]), "stroke or series color")
         vertices=coords(paths[0])
         if kind=="ecdf":
             steps=[points[0]]

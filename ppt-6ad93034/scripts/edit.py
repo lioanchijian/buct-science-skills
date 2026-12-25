@@ -3,6 +3,7 @@ import sys
 if __name__=='__main__':
     sys.dont_write_bytecode=True
 from deck import *
+from opc_audit import ensure_private,changed_owners,audit_workbooks
 from difflib import unified_diff
 from io import BytesIO
 from collections import Counter,defaultdict
@@ -10,34 +11,7 @@ import posixpath
 from claim_check import numbers,display_text
 
 
-def check_old_values(original,pages,touched):
-    """Find residual uses of removed values. Equal numbers can be unrelated."""
-    old=Presentation(original)
-    missing=defaultdict(list)
-    def values(pg):
-        return {loc:Counter(k for k,_ in numbers(text)) for loc,text in display_text(pg)}
-    for idx in sorted(touched):
-        current=pages[idx-1]
-        before=values(dict(slideinfo(old.slides[idx-1]),sources=current['sources'],claim=''))
-        after=values(current)
-        for loc,counts in before.items():
-            if loc in ('notes','claim'):continue
-            for key in counts-after.get(loc,Counter()):
-                missing[key].append(dict(page=idx,object=loc))
-    count=0
-    for pg in pages:
-        hits=[]
-        for number in pg['number_review']:
-            key=next(numbers(number['literal']),[None])[0]
-            if key not in missing:continue
-            hits.append(dict(literal=number['literal'],remaining=number['where'],removed_from=missing[key]))
-            number['also_removed_by_edit']=True
-            if number['state']=='quote_token':number['state']='check_context'
-        if hits:
-            pg['possible_old_values']=hits
-            pg.setdefault('issues',[]).append('Review possible old values in notes, captions or other pages. See possible_old_values.')
-            count+=len(hits)
-    return count
+from scope_review import classify as check_old_values
 
 def view(obj):
     if obj.has_chart:
@@ -68,6 +42,11 @@ def describe(sl):
 def compare(before,after):
     a=Presentation(before)
     b=Presentation(after)
+    def pages(p):return {i:str(sl.part.partname).lstrip('/') for i,sl in enumerate(p.slides,1)}
+    pa,pb=pages(a),pages(b)
+    left,right=parts(before),parts(after)
+    deps=changed_owners(before,after,pa,pb,[k for k in left.keys()|right.keys() if left.get(k)!=right.get(k)])
+    bad=audit_workbooks(b,pb)
     out=[]
     for i in range(max(len(a.slides),len(b.slides))):
         def dump(p):
@@ -75,7 +54,8 @@ def compare(before,after):
                 return []
             return json.dumps(describe(p.slides[i]),ensure_ascii=False,indent=2).splitlines()
         diff=list(unified_diff(dump(a),dump(b),fromfile='before',tofile='after',lineterm=''))
-        out.append(dict(page=i+1,changed=bool(diff),delta=diff))
+        delta=[k for k,owners in sorted(deps.items()) if i+1 in owners]
+        out.append(dict(page=i+1,changed=bool(diff or delta),delta=diff,parts=delta,workbook_issues=bad.get(pb.get(i+1),[])))
     return out
 
 def replace_text(tf,op):
@@ -87,7 +67,7 @@ def replace_text(tf,op):
     # Check against the complete field, including numbers split across runs.
     # In 4.1-7.6, the ASCII hyphen is a separator. Preserve signs on
     # negative measurements and on the exponent of scientific notation.
-    numeric=r'(?:(?<!\d)-|[+−])?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+\-−]?\d+)?'
+    numeric=r'(?:(?<!\d)-|[+−])?(?:(?:\d{1,3}(?:[,\u00a0\u2009\u202f\u2007]\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+\-−]?\d+)?'
     for hit in re.finditer(numeric,tf.text):
         if hit.start()<start<hit.end() or hit.start()<end<hit.end():
             raise ValueError('Partial numeric match. Supply the complete number or full field.')
@@ -198,6 +178,7 @@ def patch_slide(sl,op):
                 list(map(str,c['categories']))!=list(map(str,before['categories']))):
             raise ValueError('Review point overrides before changing categories')
         data=data_for(c,before['series'])
+        ensure_private(sl,target)
         target.chart.replace_data(data)
         preserved={k:before[k] for k in ('data_labels','kind','blanks','line_display','plot_markers',
                    'legend','legend_position','legend_position_mode','legend_inside','tick_format','tick_format_linked') if k in before}
@@ -264,7 +245,10 @@ def fidelity(before,after,touched,page_slide,page_notes):
     changed_slides=sorted({by_slide[k] for k in changed if k in by_slide})
     changed_notes=sorted({by_notes[k] for k in changed if k in by_notes})
     changed_relations=sorted({owners[k] for k in changed if k in owners and k.endswith('.rels')})
-    changed_pages={owners[k] for k in changed if k in owners}
+    deps=changed_owners(before,after,page_slide,page_slide,changed)
+    changed_pages={owners[k] for k in changed if k in owners}|{i for group in deps.values() for i in group}
+    parsed=Presentation(after)
+    problems=audit_workbooks(parsed,{i:str(sl.part.partname).lstrip('/') for i,sl in enumerate(parsed.slides,1)})
     unknown=[k for k in changed if k.startswith(('ppt/slides/','ppt/notesSlides/')) and k not in owners]
     protected_changed=[k for k in changed if re.match(r'ppt/(slideMasters|slideLayouts|theme)/',k)]
     added_note_themes=[]
@@ -287,7 +271,8 @@ def fidelity(before,after,touched,page_slide,page_notes):
                 added_note_themes=added_note_themes,
                 changed_relationship_pages=changed_relations,
                 untouched_pages_byte_identical=sorted(set(page_slide)-set(touched)-changed_pages),
-                only_touched_changed=changed_pages<=set(touched) and not unknown)
+                part_owners=deps,workbook_issues=problems,
+                only_touched_changed=changed_pages<=set(touched) and not unknown and not problems)
 
 def reorder_archive(path,order,index):
     """Change only the order of the presentation's slide references, then reopen and compare."""
@@ -416,7 +401,7 @@ def revise(planfile,output,skip=False):
             if op and op['new']!=view(shape):
                 raise ValueError('Object changed during save: '+str(shape.shape_id))
     number_summary=attach_numbers(index)
-    number_summary['possible_old_values']=check_old_values(src,index,expected)
+    number_summary['possible_old_values']=check_old_values(src,index,expected,plan)
     number_summary['check_context']=sum(n['state']=='check_context' for pg in index for n in pg['number_review'])
     write(out/'plan.json',plan)
     unexpected=[c['page'] for c in changes if c['changed'] and c['page'] not in expected]
@@ -460,7 +445,7 @@ def revise(planfile,output,skip=False):
     if any(final_styles.get(k)!=v for k,v in original_styles.items()) or fid['protected_changed']:
         flags.append('Master/layout/theme changed')
     if not fid['only_touched_changed']:
-        flags.append('Untouched slide part changed')
+        flags.append('Check slide dependencies or embedded workbooks in fidelity')
     if plan.get('count',len(index))!=len(index):
         flags.append('Count constraint')
     if sum(pg['seconds'] for pg in entries)>plan['budget_s']:

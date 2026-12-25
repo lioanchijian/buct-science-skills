@@ -34,7 +34,43 @@ def check_file(root,name):
     require(root in p.parents and p.is_file() and p.stat().st_size and p!=root/'result.json',
             'invalid or empty artifact '+name)
     ext=p.suffix.lower()
-    if ext=='.json': read(p)
+    if ext=='.json':read(p)
+    if ext in ('.jpg','.jpeg','.png','.tiff','.tif','.webp','.gif'):
+        from PIL import Image
+        with Image.open(p) as im:
+            require(im.format=={'.jpg':'JPEG','.tif':'TIFF'}.get(ext,ext[1:].upper()),'image format mismatch')
+            im.verify()
+        with Image.open(p) as im:
+            for i in range(getattr(im,'n_frames',1)):
+                im.seek(i)
+                im.load()
+    if ext=='.pdf':
+        import fitz
+        with fitz.open(p) as pdf:
+            require(pdf.is_pdf and not pdf.needs_pass and len(pdf)>0 and not pdf.is_repaired,'invalid or repaired PDF')
+            for page in pdf:
+                require(not page.rect.is_empty,'empty page bounds')
+                scale=min(.35,720/max(page.rect.width,page.rect.height))
+                page.get_pixmap(matrix=fitz.Matrix(scale,scale),alpha=False)
+    if ext=='.pptx':
+        import collections.abc
+        from pptx import Presentation
+        prs=Presentation(p)
+        require(len(prs.slides)>0,'empty slide deck')
+        for slide in prs.slides:
+            for shape in slide.shapes:
+                if shape.has_chart:list(shape.chart.series)
+                if shape.has_table:list(shape.table.rows)
+    if ext=='.xlsx':
+        from openpyxl import load_workbook
+        book=load_workbook(p,read_only=True,data_only=True)
+        try:
+            for sheet in book:
+                for row in sheet.values:pass
+        finally:book.close()
+    if ext=='.docx':
+        from docx import Document
+        Document(p)
     if ext in ('.pptx','.xlsx','.docx'):
         main={'.pptx':'ppt/presentation.xml','.xlsx':'xl/workbook.xml','.docx':'word/document.xml'}
         with zipfile.ZipFile(p) as z:
@@ -95,7 +131,9 @@ def typed(v,rule,loc,files):
     if 'value' in rule and (kind or rule.get('required') is True):
         require(same(v,rule['value']),loc+' differs from required value')
     if isinstance(rule.get('enum'),list): require(any(same(v,t) for t in rule['enum']),loc+' outside enum')
-    if 'path' in types and v is not None: require(v in files,loc+' unverified file')
+    if ('path' in types or rule.get('format') in ('file-path','output-path','artifact-path') or
+            rule.get('x-artifact') is True) and v is not None:
+        require(isinstance(v,str) and v in files,loc+' unverified file')
     if type(v) in (float,int):
         if 'minimum' in rule: require(v>=rule['minimum'],loc+' below minimum')
         if 'maximum' in rule: require(v<=rule['maximum'],loc+' above maximum')
@@ -158,9 +196,9 @@ def pattern(name,rule):
 
 def inventory(folder,contract,files):
     if not isinstance(contract,dict):return
-    allowed=contract.get('allowed_files') or []
+    has_allowlist='allowed_files' in contract
+    allowed=contract.get('allowed_files',[])
     required=contract.get('required_files') or []
-    if not allowed and not required:return
     for names in (allowed,required):
         require(isinstance(names,list) and all(isinstance(v,str) and v and not PureWindowsPath(v).anchor
                 and '..' not in PureWindowsPath(v).parts for v in names),'review file list syntax')
@@ -168,7 +206,7 @@ def inventory(folder,contract,files):
     for p in folder.rglob('*'):
         require(not p.is_symlink(),'do not deliver links')
         if p.is_file():present.add(p.relative_to(folder).as_posix())
-    if allowed:
+    if has_allowlist:
         unexpected=[n for n in present-{'result.json'} if not any(pattern(n,p) for p in allowed)]
         require(not unexpected,'unexpected files '+str(sorted(unexpected)))
     for p in required:
@@ -192,11 +230,20 @@ def finish(case,draft,folder,files):
     require(not seen-set(doc),'missing fields '+str(sorted(seen-set(doc))))
     if isinstance(contract,list): contract={'fields':contract}
     typed(doc,contract,'result',files)
-    if isinstance(contract,dict) and contract.get('type')=='object' and 'properties' in contract:
-        schema=standard_schema(contract)
-        try: import jsonschema
-        except ImportError: print('Only built-in checks ran. Review remaining JSON Schema constraints separately.')
-        else: jsonschema.validate(doc,schema)
+    if not isinstance(contract,dict):raise ValueError('Unknown output contract')
+    schema=standard_schema(contract)
+    if 'properties' not in schema and isinstance(schema.get('fields'),(dict,list)):
+        fields=schema['fields']
+        schema['properties']=fields if isinstance(fields,dict) else {
+            f.get('name',f.get('key',f.get('field'))):f for f in fields if isinstance(f,dict)}
+    try:import jsonschema
+    except ImportError as e:raise ValueError('Blocked. Install jsonschema>=4.4 before validating the result.') from e
+    cls=jsonschema.validators.validator_for(schema)
+    if '$schema' in schema:
+        known=cls.META_SCHEMA.get('$id',cls.META_SCHEMA.get('id',''))
+        require(known and schema['$schema'].rstrip('#')==known.rstrip('#'),'unsupported schema draft')
+    cls.check_schema(schema)
+    cls(schema,format_checker=jsonschema.FormatChecker()).validate(doc)
     resolved=[check_file(root,f) for f in files]
     require(len(set(resolved))==len(files),'list distinct deliverables relative to output')
     inventory(root,contract,files)
@@ -246,6 +293,23 @@ if __name__=='__main__':
     parser.add_argument('output')
     parser.add_argument('files',nargs='*')
     parser.add_argument('--from',dest='source',help='Collect only the named artifacts from a separate working folder')
+    parser.add_argument('--final',nargs=3,metavar=('RUN','SOURCE','CONFIG'),help='Verify original science inputs and the completed run before releasing artifacts')
     args=parser.parse_intermixed_args()
+    draft=read(args.draft)
+    requires_final=('originals_checked' in draft or str(draft.get('status','')).lower() in ('complete','completed','success','final','ok','passed'))
+    if requires_final and not args.final:raise ValueError('Formal release needs --final RUN SOURCE CONFIG')
+    if args.final:
+        from verify import verify
+        report=verify(*args.final)
+        require(report['originals_checked'] and draft.get('originals_checked',True) is True,'originals not confirmed')
+        base=Path(args.final[0])
+        hand=Path(args.source or args.output)
+        for name in args.files:
+            leaf=Path(name).name
+            if leaf in ('report.md','evidence.json','figure.png','figure.pdf','figure.svg','summary.json','clean.csv'):
+                group={'report.md':'05_report','evidence.json':'05_report','summary.json':'03_analysis','clean.csv':'02_clean'}.get(leaf,'04_plot')
+                require(check_file(hand.resolve(),name).read_bytes()==(base/group/leaf).read_bytes(),'delivered artifact differs from verified run '+name)
+        print('Originals checked against the run.')
+    else:print('File checks only. Use --final RUN SOURCE CONFIG for scientific delivery.')
     if args.source:collect(args.case,args.draft,args.output,args.files,args.source)
     else:finish(args.case,args.draft,args.output,args.files)

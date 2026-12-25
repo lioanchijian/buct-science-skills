@@ -323,7 +323,8 @@ def preview(svg,png,width):
     b=png.read_bytes()
     require(b[:8]==b'\x89PNG\r\n\x1a\n' and int.from_bytes(b[16:20],'big')==width,'bad preview')
     return [engine,width,int.from_bytes(b[20:24],'big'),sha(b)]
-def prove_visible(root,instances,width):
+def prove_visible(root,instances,width,minimum=.50):
+    require(0<minimum<=1,'invalid visibility threshold')
     """Compare a preview with and without each instance. A zero difference needs review."""
     try:
         import cairosvg, io
@@ -346,8 +347,80 @@ def prove_visible(root,instances,width):
         for band in bands[1:]: changed=ImageChops.lighter(changed,band)
         area=sum(changed.histogram()[1:])
         require(area>0,'no visible pixels for '+item['slot'])
-        item["changed_pixels"]=area
+        isolated=copy.deepcopy(root)
+        lookup={e.get('id'):e for e in isolated.iter() if e.get('id')}
+        parents={c:p for p in isolated.iter() for c in p}
+        target=lookup[item['slot']]
+        while target in parents:
+            parent=parents[target]
+            for child in list(parent):
+                if child is not target and child.tag not in (tag('defs'),tag('style')):parent.remove(child)
+            target=parent
+        raster=cairosvg.svg2png(bytestring=ET.tostring(isolated),output_width=width)
+        with Image.open(io.BytesIO(raster)) as pic:alpha=pic.convert('RGBA').getchannel('A')
+        silhouette=sum(alpha.histogram()[1:])
+        ratio=area/max(silhouette,1)
+        require(silhouette>0 and ratio>=minimum,'insufficient visible fraction '+item['slot'])
+        bounds=changed.getbbox()
+        u,v,w,h=coordinates(root.get('viewBox')) if root.get('viewBox') else [0,0,float(root.get('width').replace('px','')),float(root.get('height').replace('px',''))]
+        scale=min(ref.width/w,ref.height/h)
+        x1,y1,x2,y2=item['canvas_bounds']
+        dx=(ref.width-scale*w)/2-u*scale
+        dy=(ref.height-scale*h)/2-v*scale
+        require(bounds[0]>=x1*scale+dx-2 and bounds[1]>=y1*scale+dy-2 and bounds[2]<=x2*scale+dx+2 and bounds[3]<=y2*scale+dy+2,
+                'visible pixels outside slot '+item['slot'])
+        item.update(changed_pixels=area,isolated_pixels=silhouette,visible_fraction=min(ratio,1.),visible_bounds_px=bounds)
     return {"status":"visible","width":width,"renderer":"CairoSVG"}
+
+def authorized_delta(original,actual,mask_path,width):
+    import io,cairosvg
+    from PIL import Image,ImageChops
+    def rendered(data):
+        with Image.open(io.BytesIO(cairosvg.svg2png(bytestring=data,output_width=width))) as im:return im.convert('RGBA')
+    a,b=rendered(original),rendered(actual)
+    with Image.open(mask_path) as mask:
+        require(mask.size==a.size==b.size and mask.mode in ('1','L'),'authorization mask must be binary and match proof size')
+        mask=mask.convert('L')
+    require(not sum(mask.histogram()[1:255]),'ambiguous mask values')
+    outside=ImageChops.invert(mask)
+    require(not any(ImageChops.multiply(band,outside).getbbox() for band in ImageChops.difference(a,b).split()),
+            'change outside authorized mask')
+    return dict(mask_sha256=sha(mask_path.read_bytes()),outside_pixels=0)
+
+def relation_proof(root,instances,relations):
+    byid={v.get('id'):v for v in root.iter() if v.get('id')}
+    bounds={r['slot']:r['canvas_bounds'] for r in instances}
+    parents={v:k for k in root.iter() for v in k}
+    results=[]
+    def center(b):return ((b[0]+b[2])/2,(b[1]+b[3])/2)
+    for link in relations:
+        edge=byid.get(link['edge'])
+        require(edge is not None and link['from'] in bounds and link['to'] in bounds,'invalid arrow relationship')
+        marker=re.fullmatch(r'url\(\s*#([^\)]+)\)',edge.get('marker-end',''))
+        require(marker and marker[1] in byid and byid[marker[1]].tag==tag('marker') and not edge.get('marker-start'),'ambiguous arrow head')
+        if edge.tag==tag('line'):
+            ends=[(float(edge.get('x'+k,'0')),float(edge.get('y'+k,'0'))) for k in ['1','2']]
+        else:
+            path=edge.get('d','')
+            require(re.fullmatch(r'M[\d.eE+, \-]+(?:[LHV][\d.eE+, \-]+)+',path.strip()),'review curved or relative arrow')
+            ends=[]
+            for op,coords in re.findall(r'([MLHV])([^MLHV]+)',path):
+                nums=coordinates(coords)
+                if op in 'ML':
+                    require(len(nums)%2==0,'arrow coordinates')
+                    ends+=list(zip(nums[::2],nums[1::2]))
+                else:
+                    x,y=ends[-1]
+                    ends.append((nums[-1],y) if op=='H' else (x,nums[-1]))
+        while edge is not None:
+            ends=transformed(ends,edge.get('transform',''))
+            edge=parents.get(edge)
+        a,b=[center(bounds[link[k]]) for k in ('from','to')]
+        start,end=ends[0],ends[-1]
+        require(math.dist(start,a)<math.dist(start,b) and math.dist(end,b)<math.dist(end,a)
+                and sum((end[k]-ends[-2][k])*(b[k]-a[k]) for k in range(2))>0,'arrow direction differs from declared endpoints')
+        results.append(dict(link,start=start,end=end))
+    return results
 
 def locate(primary,rel,alternates=()):
     """Resolve a relative asset/source path beside the referrer, then in fallback folders."""
@@ -460,7 +533,13 @@ def build(planfile,out):
                     'instances':records,'roles':roles,'labels':approved,'terms':terms,'canvas':inspect_svg(data)['canvas']}
             if fig.get('png_width'):
                 record['preview']=preview(svg,tmp/(filename+'.png'),int(fig['png_width']))
-                record['visibility']=prove_visible(actual,records,min(int(fig['png_width']),1600))
+            width=min(int(fig.get('png_width') or 1000),1600)
+            record['visibility']=prove_visible(actual,records,width,fig.get('minimum_visible_fraction',.5))
+            require(record['visibility']['status']=='visible','unverified visibility: install CairoSVG and Pillow')
+            if fig.get('authorized_mask'):
+                record['authorization']=authorized_delta(b,data,locate(base,fig['authorized_mask']),width)
+            record['relations']=relation_proof(actual,records,fig.get('relations',[]))
+            record['relation_status']='declared links checked' if record['relations'] else 'no explicit relation reference'
             audit.append(record)
         save(tmp/'audit.json',audit)
         shutil.copytree(tmp,out,dirs_exist_ok=True)

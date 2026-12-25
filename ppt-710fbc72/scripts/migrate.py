@@ -3,7 +3,9 @@ import sys
 if __name__=='__main__':
     sys.dont_write_bytecode=True
 from deck import *
+from retain import graph_hash
 import notation
+import assignment
 from collections import defaultdict
 from io import BytesIO
 import math
@@ -58,17 +60,36 @@ def requested(case):
     return contract.get('layouts') if isinstance(contract,dict) else None
 
 
-def suggest(start,template,out,case=None):
+def suggest(start,template,out,case=None,request=None):
     before,target=Presentation(start),Presentation(template)
     choices=[]
     for i,l in enumerate(layouts(target)):
         writable=[s for s in l.placeholders if s.placeholder_format.type not in
                   (PH.DATE,PH.FOOTER,PH.SLIDE_NUMBER,PH.TITLE,PH.CENTER_TITLE)]
         boxes=[s for s in writable if None not in box(s)]
-        has_title=any(s.placeholder_format.type in (PH.TITLE,PH.CENTER_TITLE) for s in l.placeholders)
-        choices.append(dict(layout=i,name=l.name,master=str(l.slide_master.part.partname),title_slot=has_title,
+        first=next((s for s in l.placeholders if s.placeholder_format.type in (PH.TITLE,PH.CENTER_TITLE)),None)
+        has_title=first is not None
+        choices.append(dict(layout=i,name=l.name,master=str(l.slide_master.part.partname),title_slot=has_title,title_box=box(first) if has_title else None,
+                            roles={s.placeholder_format.idx:str(s.placeholder_format.type).split(' ')[0] for s in boxes},
                             slots={s.placeholder_format.idx:box(s) for s in boxes}))
     forced=layout_map(requested(case),len(before.slides),len(choices))
+    limits={}
+    if request:
+        explicit=layout_map(request.get('layouts'),len(before.slides),len(choices))
+        if len(request['pages'])!=len(before.slides):raise ValueError('Select slots manually for page splits')
+        for i,pg in enumerate(request['pages'],1):
+            if pg['old_pages']!=[i]:raise ValueError('Select slots manually for altered page order')
+            pins=[m[i] for m in (forced,explicit) if i in m]
+            if 'layout' in pg:pins.append(pg['layout'])
+            if pins:
+                if len(set(pins))!=1 or type(pins[0])!=int or not 0<=pins[0]<len(choices):
+                    raise ValueError('Inconsistent layout requirements')
+                forced[i]=pins[0]
+            for block in pg['blocks']:
+                ref=block.get('from')
+                if not ref or ref in limits or 'box' in block or 'abs_pt' in block:
+                    raise ValueError('Automatic mapping needs one source per whole slot')
+                limits[ref]=block
     rows=[]
     for i,sl in enumerate(before.slides,1):
         title=sl.shapes.title
@@ -78,13 +99,19 @@ def suggest(start,template,out,case=None):
                 mark(child,sub,ref+'.'+str(child.shape_id))
             return item
         items=[mark(s,inventory(s),key(i,s)) for s in sl.shapes]
-        content=[s for ref,s in paths(sl.shapes,str(i)) if (title is None or key(i,title)!=ref)
-                 and label(s) not in ('group','other')]
-        def rank(l):
-            slots=sorted((w*h for x,y,w,h in l['slots'].values()),reverse=True)
-            return (bool(title is not None and not l['title_slot']),len(slots)<len(content),
-                    abs(len(slots)-len(content)),-sum(slots))
-        options=[choices[forced[i]]] if i in forced else sorted(choices,key=rank)[:3]
+        content=[assignment.item(ref,s,label(s),text_of(s)) for ref,s in paths(sl.shapes,str(i))
+                 if (title is None or key(i,title)!=ref) and label(s) not in ('group','other')]
+        if request:
+            for spec in content:
+                block=limits.get(spec['ref'],{})
+                if 'slot' in block:spec['fixed']=block['slot']
+                if 'pt' in block:spec['min_pt']=block['pt']
+        native_only=[ref for ref,s in paths(sl.shapes,str(i)) if label(s)=='other']
+        def ranked(l):
+            option=assignment.rank(l,content,target.slide_width.pt,target.slide_height.pt,title is not None)
+            option['native_review']=native_only
+            return option
+        options=[ranked(choices[forced[i]])] if i in forced else sorted(map(ranked,choices),key=assignment.order)[:3]
         rows.append(dict(old_page=i,title_from=key(i,title) if title is not None else None,
                          objects=items,notes=notes(sl),contract_layout=forced.get(i),candidates=options))
     write(out,dict(start_sha256=digest(start),target_sha256=digest(template),source=rows))
@@ -227,6 +254,11 @@ def review(template,f,plan):
                     item['alerts'].append('slot-not-in-layout')
                 else:
                     frame=box(base)
+                    if pg.get('center_reason') and frame[0] is not None:
+                        title=sl.shapes.title
+                        source=inherited[title.placeholder_format.idx]
+                        frame[0]+=round((p.slide_width-source.width)/2-source.left)/12700
+                        item['placement_reason']=pg['center_reason']
                     item['slot_pt']=frame
                     if None not in frame and None not in box(s):
                         x,y,w,h=box(s)
@@ -327,11 +359,20 @@ def migrate(planfile,out,skip=False,case=None):
                     raise ValueError('Explain new block')
                 continue
             obj=record(ref,b.get('slot','free'))
-            if any(k in b for k in ('image','chart','text','table')):
+            if b.get('retain_native') or label(obj)=='other':
+                if len(ref.split('.'))!=2:raise ValueError('Map group transforms before retaining a native member')
+                if any(k in b for k in ('image','chart','text','table')):raise ValueError('Do not replace and retain the same object')
+                b['native']=dict(path=str(Path(plan['start']).resolve()),sha256=plan['start_sha256'],
+                                  page=int(ref.split('.')[0]),id=obj.shape_id)
+                if obj.has_chart:b['native']['chart_digest']=graph_hash(obj.chart_part)
+            elif any(k in b for k in ('image','chart','text','table')):
                 if not b.get('reason'):
                     raise ValueError('Explain changed content '+ref)
             else:
                 recover(obj,b,assets,ref)
+                if 'chart' in b and b.get('label_position'):
+                    if not b.get('reason') or not b['chart'].get('data_labels'):raise ValueError('Label movement requires populated data labels and a reason')
+                    b['chart']['data_labels']['position']=b['label_position']
     omitted=plan.get('omit',{})
     unknown=set(omitted)-set(src)
     if unknown or any(not isinstance(r,str) or not r.strip() for r in omitted.values()) or set(omitted)&set(usage):

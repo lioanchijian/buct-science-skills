@@ -7,6 +7,48 @@ from scipy.special import gammaln
 def need(condition,why):
     if not condition: raise ValueError(why)
 
+def design_guard(job,cfg):
+    """Stop unsupported design requests before fitting a different model."""
+    if job.get('test')=='describe':return
+    for where in (cfg,job):
+        disallowed=('weights','weight','sample_weight','cluster','clusters','cluster_id','strata',
+                    'stratify','random_effects','repeated_measures','offset','interaction','interactions',
+                    'blocks','link','family','cov_type','covariance','time_series','random_intercept')
+        active=[k for k in disallowed if k in where and where[k] not in (None,False,[],{})]
+        need(not active,'unsupported design settings '+str(active)+'. Review analysis units and fit a matching model.')
+        if 'alternative' in where:
+            need(where['alternative'] in ('two-sided','two_sided','two.sided'),'only two-sided inference is implemented')
+        if 'method' in where:
+            need(where['method']==job.get('test'),'method conflicts with the selected test')
+        if 'model' in where:
+            need(where['model']==job.get('test'),'model conflicts with the selected test')
+        if 'confidence_level' in where:
+            need(math.isclose(float(where['confidence_level']),1-float(cfg.get('alpha',.05))),
+                 'confidence level must agree with plan alpha')
+    if 'alpha' in job:need(job['alpha']==cfg.get('alpha',.05),'per-job alpha conflicts with the declared family')
+    if 'unit_id' in cfg and 'unit_id' in job:need(cfg['unit_id']==job['unit_id'],'conflicting unit identifiers')
+    if 'unit_id' in cfg or 'unit_id' in job:
+        key=job.get('unit_id',cfg.get('unit_id'))
+        need(isinstance(key,str) and key in cfg['fields'],'name a real unit_id field')
+        need(key not in (job.get('x'),job.get('y'),job.get('group')),'a measured variable is not its own unit ID')
+
+
+def check_units(parts,job,cfg,report):
+    """Use included observations only. A unique key is necessary, not proof of independence."""
+    key=job.get('unit_id',cfg.get('unit_id'))
+    if not key or job.get('test')=='describe':return
+    ids=[[r.get(key) for r in p] for p in parts]
+    need(all(k is not None and str(k).strip() for row in ids for k in row),'missing independent unit identifier')
+    if job.get('pair'):
+        need(len(ids)==2 and ids[0]==ids[1] and len(set(ids[0]))==len(ids[0]),'unit_id does not identify independent pairs')
+        count=len(ids[0])
+    else:
+        kept=[k for row in ids for k in row]
+        need(len(set(kept))==len(kept),'repeated unit_id. Model paired or clustered units explicitly.')
+        count=len(kept)
+    report['unit_check']=dict(field=key,n=count,paired=bool(job.get('pair')))
+
+
 CORRECTIONS=('holm','bonferroni','bh')
 def holm(rows,method='holm'):
     """Family-wise (Holm, Bonferroni) or Benjamini-Hochberg adjusted p values."""
@@ -57,6 +99,9 @@ def describe(v,a):
     return r
 
 def boot(xs,fn,rng,b,a):
+    # Each vector is an independent sample, a vector of paired differences,
+    # or an index into intact pairs. Do not reorder two coordinates separately.
+    xs=[np.sort(x) for x in xs]
     values=[]
     for _ in range(b):
         val=fn(*[rng.choice(x,len(x),replace=True) for x in xs])
@@ -71,22 +116,28 @@ def _range(values):
 def _loo_contrast(x,y,mode,a):
     """Recompute the two-group estimate and p without each observation in turn."""
     m,n=len(x),len(y)
-    if m+n>LOO_MAX or m<2 or n<2:return None
-    base=float(np.mean(x)-np.mean(y))
+    if m+n>LOO_MAX or min(m,n)<2:
+        return dict(estimate_range=None,p_range=None,p_valid=0,n_dropped=0,p_changes_sign=None,
+                    limitation='Leave-one-out unavailable: size outside supported range.')
+    effect=cliff if mode=='rank' else lambda u,v:float(np.mean(u)-np.mean(v))
+    base=effect(x,y)
     est=[];pv=[]
-    for drop,keep in [(x,y),(y,x)]:
-        other=x if drop is x else y
-        sign=1 if drop is x else -1
+    for side,drop in enumerate((x,y)):
         for i in range(len(drop)):
             rest=np.delete(drop,i)
-            d=sign*(np.mean(rest)-np.mean(other))
+            u,v=(x,rest) if side else (rest,y)
+            est.append(float(effect(u,v)))
+            if min(len(u),len(v))<2:continue
             if mode=='rank':
-                p=s.mannwhitneyu(rest,other,alternative='two-sided',method='auto').pvalue
+                if np.ptp(np.concatenate([u,v]))==0:continue
+                p=s.mannwhitneyu(u,v,alternative='two-sided',method='auto').pvalue
             else:
-                p=s.ttest_ind(rest,other,equal_var=(mode=='pooled')).pvalue
-            est.append(float(d));pv.append(float(p))
-    return dict(estimate_range=_range(est),p_range=_range(pv),
-                p_changes_sign=bool(min(pv)<=a<max(pv)),
+                if not (np.ptp(u) or np.ptp(v)):continue
+                p=s.ttest_ind(u,v,equal_var=(mode=='pooled')).pvalue
+            if np.isfinite(p):pv.append(float(p))
+    return dict(estimate_range=_range(est),p_range=_range(pv),p_valid=len(pv),
+                p_changes_sign=bool(min(pv)<=a<max(pv)) if len(pv)==m+n else None,
+                limitation=None if len(pv)==m+n else 'Incomplete p diagnostics. Fewer than two units or degenerate samples after deletion.',
                 max_abs_estimate_shift=max(abs(e-base) for e in est),n_dropped=m+n)
 
 def _loo_assoc(x,y,method,cap):
@@ -145,10 +196,51 @@ def epsilon(*xs):
     h=(12/(n*(n+1))*sum(t.sum()**2/len(t) for t in np.split(ranks,np.cumsum(list(map(len,xs)))[:-1]))-3*(n+1))/s.tiecorrect(ranks)
     return (h-len(xs)+1)/(n-len(xs))
 
+def small_g_reference(x,y,alpha,sampled):
+    """Weight unordered draws by their multinomial count. Only 2..5 units per arm."""
+    def states(v):
+        n=len(v)
+        # Count each index separately, including when two subjects share a value.
+        counts=np.array(list(itertools.combinations_with_replacement(range(n),n)))
+        values=np.sort(v)[counts]
+        weights=[]
+        for row in counts:
+            denom=math.prod(math.factorial(int(k)) for k in np.bincount(row))
+            weights.append(math.factorial(n)//denom)
+        center=values.mean(axis=1)
+        ss=np.sum((values-center[:,None])**2,axis=1)
+        ss[np.ptp(values,axis=1)==0]=0.
+        return center,ss,np.asarray(weights,dtype=np.int64)
+    m,n=len(x),len(y)
+    need(2<=m<=5 and 2<=n<=5,'use a small-sample reference only for 2..5 units')
+    u,su,c=states(x)
+    v,sv,d=states(y)
+    df=m+n-2
+    correction=math.exp(gammaln(df/2)-.5*math.log(df/2)-gammaln((df-1)/2))
+    sd=np.sqrt((su[:,None]+sv[None,:])/df)
+    weights=c[:,None]*d[None,:]
+    total=m**m*n**n
+    need(int(weights.sum())==total,'bootstrap weight total')
+    with np.errstate(divide='ignore',invalid='ignore'):
+        effects=correction*(u[:,None]-v[None,:])/sd
+    valid=(sd>0)&np.isfinite(effects)
+    keep=int(weights[valid].sum())
+    answer=dict(draws=total,valid=keep,ci=None,zero_disagreement=None,
+                method='weighted empirical quantiles conditional on defined Hedges g')
+    if keep<.9*total:return answer
+    idx=np.argsort(effects[valid])
+    estimates=effects[valid][idx]
+    cumulative=np.cumsum(weights[valid][idx])
+    answer['ci']=[float(estimates[np.searchsorted(cumulative,q*keep)]) for q in (alpha/2,1-alpha/2)]
+    if sampled is not None:
+        def includes_zero(ci):return bool(ci[0]<=0<=ci[1])
+        answer['zero_disagreement']=includes_zero(sampled)!=includes_zero(answer['ci'])
+    return answer
+
 def contrast(x,y,mode,a,b,rng):
     m,n=len(x),len(y)
     # Subtract a shared working origin so large offsets do not erase spread.
-    origin=float(x[0])
+    origin=float(np.min(x))
     x=np.asarray(x,dtype=float)-origin
     y=np.asarray(y,dtype=float)-origin
     delta=float(np.mean(x)-np.mean(y))
@@ -168,6 +260,9 @@ def contrast(x,y,mode,a,b,rng):
         result=dict(test=mode+' t',stat=float(t),df=float(df),p=float(2*s.t.sf(abs(t),df)),
                     effect='mean_diff',estimate=delta,ci=[float(k) for k in ci(delta,se,df,a)],
                     se=float(se),hedges_g=g(x,y),g_bootstrap=boot([x,y],g,rng,b,a))
+        if 2<=min(m,n) and max(m,n)<=5:
+            ref=result['g_bootstrap']
+            ref['enumerated']=small_g_reference(x,y,a,ref['ci'])
     loo=_loo_contrast(x,y,mode,a)
     if loo:result['leave_one_out']=loo
     return result
@@ -176,12 +271,15 @@ def groups(xs,names,mode,a,b,rng,correction='holm'):
     k=len(xs)
     n=np.array(list(map(len,xs)))
     need(k>=2 and min(n)>=2,"need >=2 groups with >=2 units each")
-    origin=float(xs[0][0])
+    origin=float(np.min(xs[0]))
     xs=[np.asarray(x,dtype=float)-origin for x in xs]
     var=np.array([x.var(ddof=1) for x in xs])
-    need(min(var)>0,"constant group: review, do not infer automatically")
-    l,lp=s.levene(*xs,center='median')
+    need(min(var)>0 or (mode=='rank' and np.ptp(np.concatenate(xs))>0),
+         "constant group requires a prespecified rank design and pooled variation")
+    if any(np.ptp(np.abs(g-np.median(g)))>0 for g in xs):l,lp=s.levene(*xs,center='median')
+    else:l,lp=None,None
     r=dict(levene_median=dict(F=l,df=[k-1,sum(n)-k],p=lp),order=names)
+    if min(var)==0:r['limitation']='Prespecified rank comparison with ties. Require independent exchangeable units. Do not infer a pure location shift.'
     if mode=='auto':
         need(min(n)>=3,'automatic route needs n>=3 per group')
         risk=any((len(x)<30 and s.shapiro(x)[1]<a) or abs(s.skew(x,bias=False))>2 for x in xs)
@@ -210,7 +308,10 @@ def groups(xs,names,mode,a,b,rng,correction='holm'):
                  bootstrap=boot(xs,eta,rng,b,a))
     pairs=[]
     for i,j in itertools.combinations(range(k),2):
-        pair=contrast(xs[i],xs[j],mode,a,b,rng)
+        if mode=='rank' and np.ptp(np.concatenate([xs[i],xs[j]]))==0:
+            pair=dict(test='Mann-Whitney U',p=1.,stat=len(xs[i])*len(xs[j])/2,effect='Cliff_delta',estimate=0.,
+                      limitation='All values tied. Every label permutation gives the same statistic.')
+        else:pair=contrast(xs[i],xs[j],mode,a,b,rng)
         pairs.append(dict(order=[names[i],names[j]],**pair))
     holm(pairs,correction)
     r['pairwise']=pairs
@@ -219,7 +320,7 @@ def groups(xs,names,mode,a,b,rng,correction='holm'):
 def paired(x,y,a,b,rng,mode='t'):
     d=np.asarray(x,dtype=float)-np.asarray(y,dtype=float)
     n=len(d)
-    need(n>=2 and np.ptp(d)>0,'need >=2 nonconstant paired differences')
+    need(n>=2 and (np.ptp(d)>0 or (mode=='rank' and d[0]!=0)),'need variable differences or explicitly requested paired ranks with nonzero differences')
     if mode=='auto':
         need(n>=3,'paired_auto requires at least three complete pairs')
         risk=n<30 and (s.shapiro(d)[1]<a or abs(s.skew(d,bias=False))>2)
@@ -230,17 +331,23 @@ def paired(x,y,a,b,rng,mode='t'):
     if mode=='rank':
         nz=d[d!=0]
         need(len(nz)>=1,'all paired differences are zero')
-        w=s.wilcoxon(nz,zero_method='wilcox',alternative='two-sided',mode='auto')
+        if np.ptp(np.abs(nz))==0:
+            # Equal absolute ranks reduce to a binomial sign-flip test.
+            wstat=min((nz>0).sum(),(nz<0).sum())*(len(nz)+1)/2
+            wp=s.binomtest(int((nz>0).sum()),len(nz),.5).pvalue
+        else:wstat,wp=s.wilcoxon(nz,zero_method='wilcox',alternative='two-sided',mode='auto')
         pos=int((nz>0).sum());neg=int((nz<0).sum())
         m=pos+neg
         sign=s.binomtest(pos,m,0.5,alternative='two-sided').pvalue
-        result=dict(test='Wilcoxon signed-rank',stat=float(w.statistic),p=float(w.pvalue),df=None,
+        result=dict(test='Wilcoxon signed-rank',stat=float(wstat),p=float(wp),df=None,
                     difference=describe(d,a),effect='HL_shift',
                     estimate=hl_shift(d) if n<=500 else None,ci=None,
                     zeros_dropped=int(n-len(nz)),
                     sign_test=dict(positive=pos,negative=neg,proportion=pos/m,p=float(sign),n=m,
                                    zeros_dropped=int(n-len(nz)),exact_ci=sign_ci(pos,m,a)),
                     limitation='Zero differences are dropped from both the rank test and the sign test and reported separately; HL shift and sign test are additive.')
+        if np.ptp(np.abs(nz))==0:
+            result['limitation']='All nonzero absolute differences tied. Exact sign-flip probability assumes independent pairs and symmetric differences under the null. Verify precision and design.'
         if n<=80:
             result['bootstrap']=boot([d],hl_shift,rng,b,a)
         return result
@@ -250,7 +357,7 @@ def paired(x,y,a,b,rng,mode='t'):
     return dict(test='paired t',stat=float(t),p=float(p),df=n-1,difference=describe(d,a),
                 effect='paired mean_diff',estimate=float(dd.mean()+origin),
                 ci=[float(k)+origin for k in ci(dd.mean(),s.sem(dd),n-1,a)],
-                dz=float(dz(dd)),dz_bootstrap=boot([np.sort(dd)],dz,rng,b,a))
+                dz=float(dz(dd)),dz_bootstrap=boot([dd],dz,rng,b,a))
 
 def rank_test(x,y,mode,rng,draws):
     """Two-sided |rho| for random pairings conditional on observed marginal ranks."""
@@ -311,6 +418,9 @@ def association(x,y,a,b,rng,method,spearman_p='auto',permutations=9999):
         if boundary:
             result['limitation']='Perfect or numerically indistinguishable linear dependence. Review deterministic transformations. t, p and Fisher limits are not reported.'
         return result
+    # Canonicalize intact pairs before sampling indices and permuting ranks.
+    ix=np.lexsort((y,x))
+    x,y=np.asarray(x)[ix],np.asarray(y)[ix]
     r,p=s.spearmanr(x,y)
     perm=rank_test(x,y,spearman_p,rng,permutations)
     def corr(i):

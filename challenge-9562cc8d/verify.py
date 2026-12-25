@@ -11,6 +11,35 @@ from printproof import proof, overplot
 from statistics import fmean,stdev
 
 
+def physical_outputs(folder,rows,meta,c,config,pts=None):
+    # SVG/data checks run separately. Rebuild the other formats from source rows.
+    import tempfile,fitz
+    from PIL import Image,ImageChops,ImageStat
+    from draw import render
+    def raster(path):
+        with Image.open(path) as im:
+            im.load()
+            rgba=im.convert('RGBA')
+            page=Image.new('RGB',rgba.size,'white')
+            page.paste(rgba,mask=rgba.getchannel('A'))
+            return page
+    def page(path):
+        with fitz.open(path) as pdf:
+            if len(pdf)!=1 or pdf.is_repaired:raise ValueError('invalid figure PDF')
+            pix=pdf[0].get_pixmap(matrix=fitz.Matrix(2,2),colorspace=fitz.csRGB,alpha=False)
+            return Image.frombytes('RGB',(pix.width,pix.height),pix.samples)
+    with tempfile.TemporaryDirectory() as home:
+        ref=Path(home)
+        if pts is None:charts.render_heatmap(rows,c,ref,meta,config.parent if config else folder)
+        else:render(pts,c,ref,meta)
+        for file,reader in [('figure.png',raster),('gray.png',raster),('figure.pdf',page)]:
+            left,right=reader(folder/file),reader(ref/file)
+            if left.size!=right.size:raise ValueError('dimensions differ '+file)
+            if ImageChops.difference(left,right).getbbox():raise ValueError('source render differs '+file)
+        if (folder/'caption.txt').read_text('utf8')!=(ref/'caption.txt').read_text('utf8'):
+            raise ValueError('caption differs from source rows or plot settings')
+
+
 def check(src, out, config=None):
     load = lambda f: json.loads((out / f).read_text(encoding="utf8"))
     m = load("manifest.json")
@@ -33,6 +62,7 @@ def check(src, out, config=None):
         if not common<=files: raise ValueError("incomplete manifest")
         charts.verify_heatmap(src, out, config, c, m, actual)
         validate_publication(out,c,actual,meta)
+        physical_outputs(out,rows,meta,c,config)
         return
     validate_publication(out,c,actual,meta)
     if not common|{"rows.json"}<=files: raise ValueError("incomplete manifest")
@@ -125,6 +155,7 @@ def check(src, out, config=None):
         charts.review_svg(out / "figure.svg", actual)
     else:
         review(out/"figure.svg",actual)
+    physical_outputs(out,rows,meta,c,config,pts)
     print("PASS", kind, len(used), "record links")
 
 

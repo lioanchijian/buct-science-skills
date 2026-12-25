@@ -39,3 +39,9 @@ description: 从科研表格或 SQLite 出发，按工单生成可编辑科研�
     python -B "$S/deliver.py" /input/case.json /app/work/final.json /app/output --from /app/work/handoff 实际交付文件名…
 
 命令只做契约与文件核对，科学含义、自由文本要求和图表内容仍需按上文逐条复查；未通过时保留原因，修正后换新目录重跑。
+
+## 最终文件检查
+
+优先使用 deliver.py 的 --from 参数，只收集契约指定的成品到空目录。验证需要 jsonschema 4.4 或以上版本。涉及图像、PDF、幻灯片、工作簿或 Word 时分别准备 Pillow、PyMuPDF、python-pptx、openpyxl、python-docx。缺库或校验失败时保持待核验状态。文件引用用契约的 path 类型、file-path 格式或 x-artifact 标记，普通字符串保留原意。成功读取文件后仍须检查科学内容与成品渲染。
+
+原件复算同时比对 PNG、灰度图、PDF 实际渲染和图注。需要 PyMuPDF 和 Pillow。字体与渲染库差异可能触发复核，建议在同一环境核对。

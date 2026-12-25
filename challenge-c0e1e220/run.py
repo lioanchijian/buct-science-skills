@@ -292,6 +292,8 @@ def plot(path,xs,labels,unit,assoc,xunit,paired_design=False):
     return matplotlib.__version__
 
 def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
+    from inference import design_guard,check_units
+    design_guard(j,cfg)
     need(not any(k in j for k in ('controls','covariates','adjust_for','confounders','adjustment')),
          'use test=adjusted_ols and adjust for covariates, not an unadjusted test')
     if j.get('test')=='adjusted_ols':
@@ -346,6 +348,7 @@ def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
         flags=[rr['_record'] for rr in p if rr[k]-origin<lo or rr[k]-origin>hi]
         r['flags'].append(dict(field=k,fences=[lo+origin,hi+origin],records=flags,action='retained'))
     need(all(len(v)>0 for v in arrays),'empty analysis group')
+    check_units(parts,j,cfg,r)
     r['sql_check']=crosscheck(parts,y,r['descriptive'])
     try:
         r['matplotlib']=plot(out/('plot_%02d.png'%index),arrays,levels,unit,bool(x),r.get('x_unit'),bool(pid))
@@ -361,16 +364,24 @@ def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
             need(j['test'] in modes,'paired design requires paired, paired_rank or paired_auto')
             return paired(*v,a,b,rng,modes[j['test']])
         return groups(v,levels,j['test'],a,b,rng,cfg.get('correction','holm'))
-    if (pid and j['test'] in ('paired','paired_auto','paired_rank') and np.ptp(arrays[0]-arrays[1])==0):
+    minimum=4 if x else 3 if j['test'] in ('auto','paired_auto') else 2
+    units=['complete observations'] if x else ['complete pairs'] if pid else levels
+    short=[dict(unit=str(label),n=len(v),minimum=minimum)
+           for label,v in zip(units,arrays) if len(v)<minimum]
+    if short:
+        reason='Insufficient observations for '+j['test']+': '+', '.join(
+            '{unit} n={n}, minimum {minimum}'.format(**item) for item in short)
+    elif (pid and j['test'] in ('paired','paired_auto','paired_rank') and np.ptp(arrays[0]-arrays[1])==0 and (j['test']!='paired_rank' or arrays[0][0]==arrays[1][0])):
         reason='No variation in paired differences'
     elif x and j['test'] in ('pearson','spearman') and any(np.ptp(v)==0 for v in arrays):
         reason='Correlation undefined for a constant variable'
-    elif g and not pid and j['test'] in ('welch','pooled','rank','auto') and any(np.ptp(v)==0 for v in arrays):
+    elif g and not pid and j['test'] in ('welch','pooled','rank','auto') and any(np.ptp(v)==0 for v in arrays) and (j['test']!='rank' or np.ptp(np.concatenate(arrays))==0):
         reason='Constant group. Review precision and design before inference'
     else:reason=None
     if reason:
         r['unavailable']=dict(reason=reason,test=j['test'],stat=None,p=None,df=None,ci=None,
                               zero_variance=[i for i,v in enumerate(arrays) if len(v)>1 and np.ptp(v)==0])
+        if short:r['unavailable']['insufficient']=short
         raise ValueError(reason)
     r['result']=infer(arrays,b)
     if pid:

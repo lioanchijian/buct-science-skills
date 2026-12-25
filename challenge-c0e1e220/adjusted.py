@@ -127,6 +127,8 @@ def adjusted_job(rows,j,cfg,alpha,out,index,locked,r,crosscheck):
     r['sql_check']=crosscheck([selected],y,r['descriptive'])
     need(not locked,'resolve dictionary, source or unit conflicts before modeling')
     need(len(missing)<=len(rows)*cfg.get('max_loss',.4),'complete-case loss above plan limit')
+    from inference import check_units
+    check_units([selected],j,cfg,r)
     controls,terms=design(selected,fields,adj)
     z,check=fit(xx,yy,controls,alpha)
     z['controls']=terms

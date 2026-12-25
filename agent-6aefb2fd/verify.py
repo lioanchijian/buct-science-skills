@@ -93,6 +93,34 @@ def check_input(root,src,cfg):
     return config,identity,profile,snapshot
 
 
+def independent_selection(snapshot,config):
+    from decimal import Decimal,InvalidOperation
+    groups={}
+    prior=set()
+    for i,record in enumerate(snapshot,1):
+        def text(key,default):
+            x=record.get(config[key]) if config.get(key) else default
+            return str(x) if x is not None else ''
+        signature=tuple((k,type(v).__name__,repr(v)) for k,v in sorted(record.items()))
+        repeated=signature in prior
+        prior.add(signature)
+        group=text('group','All')
+        ident=text('id',str(i))
+        if not group.strip() or not ident.strip() or (repeated and config.get('dedup_exact')):continue
+        row=dict(index=i,id=ident,group=group)
+        for k in (['x','y'] if config.get('x') else ['y']):
+            raw=text(k,'').strip()
+            if not raw or raw in config.get('missing',{}).get(k,[]):break
+            try:value=Decimal(raw.replace('−','-'))
+            except InvalidOperation:break
+            if not value.is_finite() or not isfinite(float(value)):break
+            low,high=config.get('limits',{}).get(k,[None,None])
+            if (low is not None and value<Decimal(str(low))) or (high is not None and value>Decimal(str(high))):break
+            row[k]=float(value)
+        else:groups[i]=row
+    return groups
+
+
 def check_clean(root, profile, snapshot, config):
     decisions = load(root / "02_clean/decisions.json")
     included = load(root / "02_clean/included.json")
@@ -100,6 +128,9 @@ def check_clean(root, profile, snapshot, config):
     with (root / "02_clean/clean.csv").open(encoding="utf8", newline="") as f:
         rows = list(csv.DictReader(f))
     keep = [r["index"] for r in decisions if r["action"] == "keep"]
+    oracle=independent_selection(snapshot,config)
+    if list(oracle)!=keep or list(oracle.values())!=included:
+        raise ValueError('Independent selection disagrees with row identity or measurement')
     projected,log=prepare(snapshot,config)
     if content_id(log)!=content_id(decisions) or content_id(projected)!=content_id(included):
         raise ValueError('decisions or included data differ from original rows and mapping')
@@ -145,7 +176,7 @@ def check_analysis(root, rows):
     with closing(sqlite3.connect(":memory:")) as db, (root / "02_clean/clean.csv").open(encoding="utf8", newline="") as f:
         db.execute("create table audit (i integer primary key, g text not null, v real not null)")
         db.executemany("insert into audit values (?,?,?)",
-                       [(r["index"], r["group"], r["y"]) for r in csv.DictReader(f)])
+                       [(int(r["index"]), r["group"], float(r["y"])) for r in csv.DictReader(f)])
         q = "select g,count(*),avg(v),min(v),max(v) from audit group by g order by g"
         sql = {g: (n, m, lo, hi) for g, n, m, lo, hi in db.execute(q)}
         vq = ("select a.g,avg((a.v-b.m)*(a.v-b.m)) from audit a join "
@@ -281,6 +312,18 @@ def check_report(root, summary, keep, flow, profile):
         from scipy.stats import ttest_ind
         points=load(root/'02_clean/included.json')
         samples=[[v['y'] for v in points if v['group']==name] for name in cfg['welch']['order']]
+        import statistics,math
+        from scipy.stats import t
+        a,b=samples
+        diff=statistics.mean(a)-statistics.mean(b)
+        x,y=[statistics.variance(vals)/len(vals) for vals in samples]
+        se=math.sqrt(x+y)
+        df=(x+y)**2/(x**2/(len(a)-1)+y**2/(len(b)-1))
+        half=t.ppf(.975,df)*se
+        for k,v in dict(difference=diff,se=se,df=df,lower=diff-half,upper=diff+half).items():
+            if not isclose(ev['welch'][k],v,rel_tol=1e-9,abs_tol=1e-12):raise ValueError('Independent Welch '+k+' mismatch')
+        if f"Δ={fmt(diff)}, 95% CI [{fmt(diff-half)}, {fmt(diff+half)}]" not in text:
+            raise ValueError('Welch text disagrees with observed values')
         stat,prob=ttest_ind(*samples,equal_var=False)
         if not all(isclose(ev['welch'][k],v,rel_tol=1e-9,abs_tol=1e-12) for k,v in [('t',stat),('p',prob)]):
             raise ValueError('Welch results differ from included observations')
@@ -308,13 +351,16 @@ def verify(root,src=None,cfg=None):
     check_plot(root, config, summary, keep)
     flow = load(root / "02_clean/flow.json")
     check_report(root, summary, keep, flow, profile)
-    return dict(checked=True, stages=len(state), rows=profile.get("n"), kept=len(keep),
+    return dict(checked=True, submission_ready=src is not None and cfg is not None, stages=len(state), rows=profile.get("n"), kept=len(keep),
                 groups=len(summary),originals_checked=src is not None,groups_checked=[r["group"] for r in summary])
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (2,4):
-        raise SystemExit("verify.py RUN_DIR [SOURCE CONFIG]")
-    result = verify(*sys.argv[1:])
-    print('Original inputs rechecked' if result['originals_checked'] else 'Snapshot only; external originals not supplied')
-    print("PASS verified", result["rows"], "input rows,", result["kept"], "kept,", result["groups"], "groups")
+    if len(sys.argv)==3 and sys.argv[2]=='--snapshot-only':
+        result=verify(sys.argv[1])
+        print('SNAPSHOT ONLY. originals_checked=false. Not eligible for final delivery.')
+    elif len(sys.argv)==4:
+        result=verify(*sys.argv[1:])
+        if not result['originals_checked']:raise SystemExit('Originals required')
+        print('PASS originals_checked=true',result['kept'],'observations')
+    else:raise SystemExit('verify.py RUN_DIR SOURCE CONFIG or verify.py RUN_DIR --snapshot-only')

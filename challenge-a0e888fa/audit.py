@@ -55,9 +55,11 @@ def validate(rules):
     if not isinstance(rules,dict) or not rules: raise ValueError("empty dictionary")
     for name, m in rules.items():
         options={"units","target","decimal","codes","numeric_codes","missing_labels","ref","repair",
-                 "min","max","open_min","open_max","allowed","integer","plusminus"}
+                 "min","max","open_min","open_max","allowed","integer","plusminus","half_unit","half_codes"}
         if not isinstance(m,dict) or set(m)-options:
             raise ValueError("unknown metric options: "+name)
+        if 'half_unit' in m and token(m['half_unit']) not in {token(k) for k in m['units']}:raise ValueError('unknown uncertainty unit')
+        if 'half_codes' in m and not isinstance(m['half_codes'],dict):raise ValueError('uncertainty codes must be a mapping')
         if "ref" in m and (not isinstance(m["ref"],str) or not m["ref"].strip()):
             raise ValueError("empty reference: "+name)
         for k in ("open_min","open_max","numeric_codes","integer"):
@@ -136,7 +138,8 @@ def assess(r, rules):
         raise ValueError("declare plusminus center or hold for a mapped uncertainty: "+r["metric"])
     r["rule_ref"] = m.get("ref", "metrics/" + r["metric"])
     s,unit,steps,blocked=repair(r["value"],r["unit"],m)
-    spread,half_blocked=repair_half(r,unit,m,steps)
+    hm=dict(m,codes=m.get('half_codes',m.get('codes',{})))
+    spread,half_blocked=repair_half(r,m.get('half_unit',unit),hm,steps)
     r.update(parsed_value=s,parsed_unit=unit,repair_ref=m.get('repair',{}).get('ref','') if steps else '',
              repairs=json.dumps(steps,ensure_ascii=False,separators=(',',':')))
     u = token(unit)
@@ -198,11 +201,11 @@ def assess(r, rules):
     if r.get("half_column") and not flags:
         if half_src is not None: flags.append("ambiguous_half")
         elif half_blocked:flags.append("invalid_half")
-        elif not spread or spread in m.get("codes",{}): flags.append("missing_half")
+        elif not spread or spread in hm.get("codes",{}): flags.append("missing_half")
         else:
             try:
                 half_src=parse_value(spread,m)
-                if sentinel(half_src,m): flags.append("missing_half")
+                if sentinel(half_src,hm): flags.append("missing_half")
                 elif half_src<0: flags.append("invalid_half")
                 elif m["plusminus"]=="hold": flags.append("uncertainty")
             except ValueError:
@@ -230,7 +233,8 @@ def assess(r, rules):
         ops.append("affine")
     r["steps"] = "|".join(ops)
     if half_src is not None:
-        r["uncertainty_half"] = format(convert(half_src,scale.copy_abs(),D(0)), "f")
+        scale_half=number(units[token(m['half_unit'])][0]) if r.get('half_column') and 'half_unit' in m else scale
+        r["uncertainty_half"] = format(convert(half_src,scale_half.copy_abs(),D(0)), "f")
     x = convert(v, scale, offset)
     if "min" in m and (x < number(m["min"]) or (m.get("open_min") and x == number(m["min"]))):
         flags.append("below_min")

@@ -79,7 +79,7 @@ def database_records(path,layout,needed):
         if not isinstance(order,list) or not order or not all(isinstance(k,str) and k in fields for k in order) or len(order)!=len(set(order)):
             raise ValueError("provide order_by with existing unique, nonempty ordering columns")
         if needed-set(fields):raise ValueError("unmapped SQLite fields: "+str(sorted(needed-set(fields))))
-        columns=[s for s in fields if s in needed or s in order]
+        columns=[s for s in fields if layout.get("preserve_columns") or s in needed or s in order]
         ordered=', '.join(map(ident,order))
         table_sql=ident(table)
         if db.execute('SELECT 1 FROM '+table_sql+' GROUP BY '+ordered+' HAVING count(*)>1 LIMIT 1').fetchone():
@@ -241,7 +241,7 @@ def process(src, config, out):
     (out / "manifest.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf8"
     )
-    verify(out)
+    verify(out,src,config)
 
 
 def inspect_table(src,dest,encoding=None,delimiter=None):
