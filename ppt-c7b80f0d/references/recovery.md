@@ -11,10 +11,10 @@ mkdir -p /app/work /app/output
 cd /app/work
 S=/skills/weekly-skill/scripts
 # 将下列示例路径替换为实际文件，跨 shell 重新设置 S
-python -B "$S/deck.py" inspect /input/template.pptx layout.json
-python -B "$S/deck.py" paper /input/paper.pdf paper.json
+python3 -B "$S/deck.py" inspect /input/template.pptx layout.json
+python3 -B "$S/deck.py" paper /input/paper.pdf paper.json
 # 可选，真实 PDF 物理页号及裁框 x0 y0 x1 y1，单位 pt
-python -B "$S/deck.py" crop /input/paper.pdf fig.png 3 50 72 520 380
+python3 -B "$S/deck.py" crop /input/paper.pdf fig.png 3 50 72 520 380
 ```
 
 inspect 读取所有母版与原稿，paper 按页抽全文、图表标题候选及图像边界。逐页通读，另查补充材料、表格、脚注与修订说明。旋转页、多栏、扫描页先看原页图，必要时用已有 OCR 并复核。无 PDF 就用提供的真实数据、行列、段落或页号定位。
@@ -22,17 +22,17 @@ inspect 读取所有母版与原稿，paper 按页抽全文、图表标题候选
 ## 先定证据，再写页标题
 
 - 先用一句话写论文增量。再给出若去掉哪项证据就必须降级结论，以及最强反例。把研究问题 → 可检验预测 → 方法如何排除混淆 → 最关键对照 → 仍未解释的现象连起来。实验文按样本和对照，理论文按假设、定理和适用域，综述按纳入标准、证据分歧与空白组织。不得将相关升级为因果或将作者推断写成实测。
-- 为每张图、表、公式记录原编号、面板、物理页和印刷页、条件、轴单位、组别、重复数、误差定义、效应方向及不确定性。标明原始结果、引用他人、机制示意或自行计算。数字从原表精确抄取，派生值写操作数和公式；矛盾处并列两处来源且暂不裁断。缺原数据只等比引图，不估读柱高。无可用图时展示可证内容并注明缺口。所有关键断言、图、讲稿中的新事实都要挂 sources，用 supports 区分依据范围。
+- 为每张图、表、公式记录原编号、面板、物理页和印刷页、条件、轴单位、组别、重复数、误差定义、效应方向及不确定性。标明原始结果、引用他人、机制示意或自行计算。数字从原表精确抄取，派生值写操作数和公式，矛盾处并列两处来源且暂不裁断。缺原数据只等比引图，不估读柱高。无可用图时展示可证内容并注明缺口。所有关键断言、图、讲稿中的新事实都要挂 sources，用 supports 区分依据范围。
 - 按任务分配时间，封面给研究问题与作者归属，最强证据留足讲解时间，结尾回答开头并说明外推边界。页少时合并动机与问题，优先删次要结果。逐页先写 role、claim、来源、期望图号、可接受表述与不能推断的内容作为审稿基准，再写可见的短结论标题。核对只读标题能否复述论文。每页备注讲从何处看图、关键比较、可能质疑及下一页过渡，避免照读。记录未选材料和理由，保证要求覆盖的全文范围。
 - 按 layout.json 选实际版式，正文、图表放入相应 slot，页上短注给原编号、位置、条件和单位，长出处入备注。标题和配色服从母版，固定页脚和模板特有元素逐一核查。按照接口写 plan.json 并执行。
 
 ```sh
-python -B "$S/deck.py" build plan.json v1
+python3 -B "$S/deck.py" build plan.json v1
 ```
 
 ## 核对图表中未测值的画法
 
-用 [图表说明](plan.md#可编辑图表里的缺失值与曲线) 核对 null 和 0、断线与跨点连线、曲线平滑和图例位置。运行 `python -B scripts/check_lines.py` 检查本机保存与重开的结果，再用目标软件核对实际输出。
+用 [图表说明](plan.md#可编辑图表里的缺失值与曲线) 核对 null 和 0、断线与跨点连线、曲线平滑和图例位置。运行 `python3 -B scripts/check_lines.py` 检查本机保存与重开的结果，再用目标软件核对实际输出。
 
 ## 先核对数字和版本
 
@@ -40,11 +40,11 @@ python -B "$S/deck.py" build plan.json v1
 
 ## 按实际契约整理初稿
 
-除 case.json，查阅材料清单与 slide-workorder.json，辨认真实目标模板和起始稿，核实工作模式、页数与证据保全规则。执行 `python -B "$S/stage.py" /input/case.json v1 /app/work/handoff` 会校验案例与版本摘要，生成 presentation.pptx、成功导出时的 presentation.pdf 和页图、映射与 result.json 初稿。在构建时的工作目录内运行，目标为空目录。复查源文件、模板、起始稿和图片摘要后，保留计划中引用的 figure- 图片。重跑时另建目录，保留上一版与审阅记录，只交本版已核对的文件。对照具体契约补齐新增字段、嵌套类型、路径、变更与偏差结论，不能以 null 或 partial 草稿冒充最终成品。仅当实物与证据均通过才按契约更新最终状态。
+除 case.json，查阅材料清单与 slide-workorder.json，辨认真实目标模板和起始稿，核实工作模式、页数与证据保全规则。执行 `python3 -B "$S/stage.py" /input/case.json v1 /app/work/handoff` 会校验案例与版本摘要，生成 presentation.pptx、成功导出时的 presentation.pdf 和页图、映射与 result.json 初稿。在构建时的工作目录内运行，目标为空目录。复查源文件、模板、起始稿和图片摘要后，保留计划中引用的 figure- 图片。重跑时另建目录，保留上一版与审阅记录，只交本版已核对的文件。对照具体契约补齐新增字段、嵌套类型、路径、变更与偏差结论，不能以 null 或 partial 草稿冒充最终成品。仅当实物与证据均通过才按契约更新最终状态。
 
 ## 从原图到导出页
 
-`paper` 给出的 `rect`、图框和文字框都沿用未旋转的 PDF 坐标。直接传给 `crop` 和 `sources[].rect`，不要再旋转一次。检查导出前后图号、图例和单位。导出后查 `preview.pages[].legibility`，优先看越界、低对比度与复杂背景的文字框。处理办法见[使用说明](README.md)。
+`paper` 给出的 `rect`、图框和文字框都沿用未旋转的 PDF 坐标。直接传给 `crop` 和 `sources[].rect`，不要再旋转一次。检查导出前后图号、图例和单位。导出后查 `preview.pages[].legibility`，优先看越界、低对比度与复杂背景的文字框。处理办法见[使用说明](../README.md)。
 
 ## 导出、复核与交付
 
@@ -52,7 +52,7 @@ python -B "$S/deck.py" build plan.json v1
 
 1. 运行build时使用全新版本目录。保存各轮 plan 和改动原因。在工作区保存初稿，定稿时按清单收集附件。结果中明示当前未完成项，定稿只保留与最新版对应的预览和映射，旧稿留在 work。
 2. 对比 pages.json 的几何、槽位、讲稿与 sources，核查 audit.json 的 flags 和 preview。逐页打开实际 PNG，对照原页或原图，检查裁切、遮挡、缺字、上下标、图例、长行、留白、页脚与对齐。对照 extract 的字体与字号、页数、图像数、文字缺失候选。小于要求先删冗词、换布局或在限额内拆页，不用缩成小字掩盖问题。修复后重新导出，逐页记录页码、偏差、动作、复核状态与残余风险。没有视觉工具时明确区分文本比对与目视检查。不要凭程序通过宣称放映或跨软件一致。
-3. 逐字段照抄 case.json 中 output_contract 的**键名与层级**，填实际内容，保留原 case_id。契约带路径或文件名时遵守并同步修正引用。补齐主结果、来源、状态、不确定性、版本和变更；契约严格时将扩展审计单独存放。检查 JSON 可解析、引用文件在输出目录、页数时长与图号一一一致。缺材料、无法判断、执行失败分别标明影响页及补救。没有对照时不报告增益。
+3. 逐字段照抄 case.json 中 output_contract 的**键名与层级**，填实际内容，保留原 case_id。契约带路径或文件名时遵守并同步修正引用。补齐主结果、来源、状态、不确定性、版本和变更，契约严格时将扩展审计单独存放。检查 JSON 可解析、引用文件在输出目录、页数时长与图号一一一致。缺材料、无法判断、执行失败分别标明影响页及补救。没有对照时不报告增益。
 
 ## 定稿前核对契约
 
@@ -60,11 +60,11 @@ python -B "$S/deck.py" build plan.json v1
 
 生成 final.json 时，逐项核对 editable_source、export_artifact、compliance_checks 的 audit、plan、mapping，以及每页 render.png。仅保留实际交付的文件引用。契约禁止交附加文件时，将检查结论写入契约允许的字段，移除可选的未交付路径。必需项缺失时先补齐或按契约注明限制。保留原文献的来源定位。
 
-    python -B "$S/deliver.py" /input/case.json /app/work/final.json /app/output presentation.pptx presentation.pdf pages.json --from /app/work/handoff
+    python3 -B "$S/deliver.py" /input/case.json /app/work/final.json /app/output presentation.pptx presentation.pdf pages.json --from /app/work/handoff
 
 只列实际要求的附件，工具会核对 allowed_files 与 required_files 并生成 result.json。交付目录须为空或尚未创建，初稿、旧预览和内部日志留在工作区。
 
-脚本核对必填键、嵌套字段、类型与文件可读性后写出 result.json。它不替代逐页视觉检查和科学复核；其余附件按契约增减。
+脚本核对必填键、嵌套字段、类型与文件可读性后写出 result.json。它不替代逐页视觉检查和科学复核，其余附件按契约增减。
 
 ## 最终文件检查
 

@@ -124,7 +124,18 @@ def edge(ob,box,role,width,height,title=None):
     kind=ob['role']
     if ob.get('unsupported'):return None,ob['unsupported']
     if min(w,h)<=0 or min(x,y)<-.5 or x+w>width+.5 or y+h>height+.5:return None,'outside canvas'
-    if collision(box,title):return None,'overlaps title'
+    inset=0.
+    if collision(box,title):
+        # Only automatic mapping of a single native chart may use the
+        # remaining space below a shallow title overlap. Preserve the slot.
+        overlap=title[1]+title[3]-y
+        if (kind!='chart' or ob.get('inset_native') is not True or
+                title[1]>=y or not 0<overlap<=min(12,.05*h)):
+            return None,'overlaps title'
+        # The scan stores coordinates to 0.01 pt. Cover rounding at both ends.
+        delta=overlap+5.03
+        inset=delta/h
+        h-=delta
     compatible=dict(text=('BODY','OBJECT','SUBTITLE','VERTICAL_BODY'),chart=('OBJECT','CHART'),
                     image=('OBJECT','PICTURE','BITMAP'),table=('OBJECT','TABLE'))
     if role not in compatible.get(kind,()):return None,'incompatible placeholder'
@@ -144,7 +155,11 @@ def edge(ob,box,role,width,height,title=None):
         if w<max(156,ob['ticks']*18) or h<112:return None,'insufficient space for axes and marks'
         penalty=max(0,190-h)*.18
     cost=(52 if kind=='image' else 16)*fit+penalty+5000/(w*h)
-    return round(1000*cost),dict(max_estimated_pt=size,aspect_cost=round(fit,4))
+    measure=dict(max_estimated_pt=size,aspect_cost=round(fit,4))
+    if inset:
+        measure['chart_box']=[0,inset,1,1-inset]
+        cost+=2
+    return round(1000*cost),measure
 
 
 def rank(layout,objects,width,height,title=False):

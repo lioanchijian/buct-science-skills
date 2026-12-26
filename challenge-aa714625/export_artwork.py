@@ -1,5 +1,6 @@
 """python export_artwork.py rules.json drawing.py output_dir"""
 import base64, contextlib, copy, functools, json, math, re, runpy, sys, zlib
+from inspect import signature
 from pathlib import Path
 
 import matplotlib as mpl
@@ -24,6 +25,8 @@ def controls(fmt,rule):
     flat=fmt=='EPS' or not rule['transparency_allowed']
     floor=float(rule.get('min_line_width_pt') or 0)
     limit=floor+0.002 if floor else 0.
+    outline=RendererBase._draw_text_as_path if rule['fonts']=='outline' else None
+    with_artist=outline is not None and 'mtext' in signature(outline).parameters
     old={}
     def patch(name,func):
         old[name]=getattr(cls,name)
@@ -52,8 +55,9 @@ def controls(fmt,rule):
     def text(self,gc,x,y,s,prop,angle,ismath=False,mtext=None):
         if not s or white(gc.get_rgb()) is None: return
         g=prepare(gc)
-        if rule['fonts']=='outline':
-            return RendererBase._draw_text_as_path(self,g,x,y,s,prop,angle,ismath)
+        if outline is not None:
+            if with_artist:return outline(self,g,x,y,s,prop,angle,ismath,mtext=mtext)
+            return outline(self,g,x,y,s,prop,angle,ismath)
         return old['draw_text'](self,g,x,y,s,prop,angle,ismath,mtext)
     def image(self,gc,x,y,im,transform=None):
         if flat:

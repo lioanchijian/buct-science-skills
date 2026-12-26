@@ -4,7 +4,7 @@ import argparse,sys,os,time,shutil,json,tempfile,hashlib
 from pathlib import Path
 from stage import stage,load,save,sha
 from deliver import collect,pattern,required_fields
-from completion import certify,select
+from completion import certify,select,operation
 
 S=Path(__file__).resolve().parent
 
@@ -32,15 +32,16 @@ def identity(case,request,auto):
 
 
 def generate(case,request,folder,auto,deadline):
+    mode=operation(load(case),load(request))
     if auto:
-        if not (S/'migrate.py').is_file():raise ValueError('--choose requires the migration skill')
+        if mode!='migrate' or not (S/'migrate.py').is_file():raise ValueError('--choose requires the migration skill')
         from choose import choose
         return choose(case,request,folder/'layout',deadline)
     version=folder/'version'
-    if (S/'edit.py').is_file():
+    if mode=='revise':
         from edit import revise
         revise(request,version)
-    elif (S/'migrate.py').is_file():
+    elif mode=='migrate':
         from migrate import migrate
         migrate(request,version,case=case)
     else:

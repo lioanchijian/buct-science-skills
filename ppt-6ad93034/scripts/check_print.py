@@ -9,7 +9,7 @@ if __name__=='__main__':
 from deck import crop, paper, read, sources, inspect_export, Presentation, Pt
 import tempfile
 from pathlib import Path
-import fitz
+from pdf_api import fitz
 from PIL import Image
 
 

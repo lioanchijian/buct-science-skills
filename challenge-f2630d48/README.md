@@ -40,7 +40,7 @@ labels_check.json 的版本记录含实际文件摘要、每行字形区、绘�
 
     python -B deliver.py /input/case.json draft.json /app/output figure.png labels_check.json
 
-命令中的相对文件名应对应所有实际产物。校验器会检查 case_id、常见顶层必填键、固定路径和文件非空。若合同自身为对象型 JSON Schema 且 jsonschema 可用，会继续作模式校验。自由文本约定和图像内容仍需独立检查。
+命令中的相对文件名应对应所有实际产物。外层校验需要 jsonschema 4.4 或更高版本，缺少时保留草稿。程序核对契约、文件引用和额外交付文件。位图使用 Pillow，PDF 使用 PyMuPDF，演示文稿使用 python-pptx。自由文本约定和图像内容仍需独立检查。
 
 ## 按清单交付
 

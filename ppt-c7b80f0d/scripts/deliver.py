@@ -48,7 +48,7 @@ def check_file(root,name):
                 im.seek(i)
                 im.load()
     if ext=='.pdf':
-        import fitz
+        from pdf_api import fitz
         with fitz.open(p) as pdf:
             require(pdf.is_pdf and not pdf.needs_pass and len(pdf)>0 and not pdf.is_repaired,'invalid or repaired PDF')
             for page in pdf:

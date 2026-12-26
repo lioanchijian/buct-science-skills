@@ -4,7 +4,7 @@ import re
 import unicodedata
 
 TOKEN=re.compile(r'(?:(?P<cmp><=|>=|[<>≤≥])|(?<![A-Za-z0-9_.]))[ \t]*(?P<num>[+\-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+\-]?\d+)?)(?P<unit>[ \t]*[%‰]?)')
-UNIT=re.compile(r'(?:[kcmμunpM]?mol|[kcmμunpM]?g|[cmμun]?L|[kcmμunp]?m(?:2|3)?|[mμunp]?s|[kM]?Pa|[kMGT]?Hz|[mμk]?V|[mμk]?A|[mμk]?W|°C|K|min|h)(?:\s*/\s*(?:[cmμun]?L|[kcmμunp]?m(?:2|3)?|kg|g|s|min|h))?(?![A-Za-z0-9/])')
+UNIT=re.compile(r'(?:[kcmμunpM]?mol|[kcmμunpM]?g|[cmμun]?L|[kcmμunp]?m(?:2|3)?|[mμunp]?s|[kM]?Pa|[kMGT]?Hz|[mμk]?V|[mμk]?A|[mμk]?W|[kMmμ]?Ω|°C|K|min|h)(?:\s*/\s*(?:[cmμun]?L|[kcmμunp]?m(?:2|3)?|kg|g|s|min|h))?(?![A-Za-z0-9/])')
 CORRECTION=re.compile(r'\b(?:replac(?:e[sd]?|ing)|revis(?:e[sd]?|ion)|correction|corrected|instead of|erratum)\b|纠正|更正|替换|修订|勘误',re.I)
 
 
@@ -34,7 +34,17 @@ def header_unit(header):
     text=normalized(header).strip()
     hit=re.search(r'[\[(]\s*([^\[\]()]+?)\s*[\])]\s*$',text)
     raw=(hit[1] if hit else text).strip()
+    if raw in ('%','‰'):return raw
     return re.sub(r'\s+','',raw) if UNIT.fullmatch(raw) else ''
+
+
+def bind_unit(key,unit,header):
+    """Keep rate scales in the token. An explicit cell unit cannot override its header."""
+    scale=key[2]
+    if header and (scale or unit) and (scale or unit)!=header:return None
+    if header in ('%','‰'):
+        return (key[0],key[1],header),''
+    return key,unit or header
 
 
 def quantity(key,unit):
@@ -52,6 +62,7 @@ def quantity(key,unit):
 
 def inherit(text,unit):
     if not unit:return text
+    text=normalized(text)
     def suffix(m):
         return m[0] if m['unit'].strip() or UNIT.match(text,m.end()) else m[0]+' '+unit+' '
     return TOKEN.sub(suffix,text)
@@ -100,7 +111,7 @@ def locations(pg):
                 c=obj['chart_content']
                 for i,ser in enumerate(c['series'],1):
                     for j,v in enumerate(c.get('categories',[]),1):
-                        positions[loc+f'.series[{i}].point[{j}]']=(str(v),'','')
+                        positions[loc+f'.series[{i}].point[{j}]']=(str(v),header_unit(c.get('unit')),'')
             if obj.get('group'):walk(obj['group'],loc+'.member')
     walk(pg['shapes'],'shape')
     return positions
@@ -139,7 +150,9 @@ def inspect_page(pg):
     for i,s in enumerate(pg['sources'],1):
         if s.get('quote_check')!='matched': continue
         for key,token,unit in observations(s.get('quote','')):
-            unit=unit or header_unit(s.get('evidence_unit'))
+            bound=bind_unit(key,unit,header_unit(s.get('evidence_unit')))
+            if bound is None:continue
+            key,unit=bound
             q=quantity(key,unit)
             if q:physical.setdefault(q,[]).append((i,unit,bool(CORRECTION.search(s['quote']))))
             mapping.setdefault(key,{})[i]=bool(CORRECTION.search(s['quote']))
@@ -167,7 +180,7 @@ def inspect_page(pg):
                     record['state']='check_context'
                     record['unit_review']='unit_mismatch' if source_units else 'unit_not_in_quote'
             group,header,cell=positions.get(target,('','',''))
-            if header and unit and unit!=header:
+            if bind_unit(key,unit,header) is None:
                 record['state']='check_context'
                 record['unit_review']='cell_header_conflict'
             group=normalized(group).strip()

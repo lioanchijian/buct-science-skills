@@ -3,7 +3,7 @@ import sys
 if __name__=='__main__':
     sys.dont_write_bytecode=True
 from deck import *
-from retain import graph_hash
+from retain import chart_policy
 import notation
 import assignment
 from collections import defaultdict
@@ -104,6 +104,8 @@ def suggest(start,template,out,case=None,request=None):
         if request:
             for spec in content:
                 block=limits.get(spec['ref'],{})
+                if spec['role']=='chart' and block.get('retain_native') is True:
+                    spec['inset_native']=True
                 if 'slot' in block:spec['fixed']=block['slot']
                 if 'pt' in block:spec['min_pt']=block['pt']
         native_only=[ref for ref,s in paths(sl.shapes,str(i)) if label(s)=='other']
@@ -157,6 +159,9 @@ def recover(obj,b,assets,ref):
                 if runs:rich.append(dict(cell=[i,j],notation=runs))
         if rich:b['cell_notation']=rich
         b.update(grid_info(obj.table))
+        b.setdefault('first_row',obj.table.first_row)
+        alignment=notation.table_alignment(obj.table)
+        if alignment:b['source_alignment']=alignment
         validate_grid(b['table'],b['merges'])
     elif mode=='image':
         img=obj.image
@@ -322,6 +327,7 @@ def migrate(planfile,out,skip=False,case=None):
     count=len(plan['pages'])
     total=len(layouts(Presentation(template)))
     contract=layout_map(requested(case),count,total)
+    permitted=read(case).get('allow_equation_layout',[]) if case else []
     planned=layout_map(plan.get('layouts'),count,total)
     for i,pg in enumerate(plan['pages'],1):
         choices=[m[i] for m in (contract,planned) if i in m]
@@ -350,10 +356,18 @@ def migrate(planfile,out,skip=False,case=None):
             if pg['title']==title.text:
                 runs=notation.capture(title.text_frame)
                 if runs:pg['title_notation']=runs
+        pg.pop('_inherited_notes',None)
         if 'notes' not in pg:
-            pg['notes']='\n'.join(notes(before.slides[j-1]) for j in old).strip()
+            if len(old)==1:
+                pg['notes']=notes(before.slides[old[0]-1])
+                pg['_inherited_notes']=True
+            else:
+                pg['notes']='\n'.join(notes(before.slides[j-1]) for j in old).strip()
         for b in pg['blocks']:
             ref=b.get('from')
+            if 'equation_corner' in b and (not ref or not b.get('retain_native') or
+                    not isinstance(permitted,list) or ref not in permitted):
+                raise ValueError('Work order does not permit repositioning this equation')
             if not ref:
                 if not b.get('reason'):
                     raise ValueError('Explain new block')
@@ -364,7 +378,10 @@ def migrate(planfile,out,skip=False,case=None):
                 if any(k in b for k in ('image','chart','text','table')):raise ValueError('Do not replace and retain the same object')
                 b['native']=dict(path=str(Path(plan['start']).resolve()),sha256=plan['start_sha256'],
                                   page=int(ref.split('.')[0]),id=obj.shape_id)
-                if obj.has_chart:b['native']['chart_digest']=graph_hash(obj.chart_part)
+                if obj.has_chart:
+                    b['native'].update(chart_policy(obj.chart_part,b,isinstance(permitted,list) and ref in permitted))
+                elif 'label_position' in b or 'allow_label_move' in b or 'equation_corner' in b:
+                    raise ValueError('Label movement requires a native chart')
             elif any(k in b for k in ('image','chart','text','table')):
                 if not b.get('reason'):
                     raise ValueError('Explain changed content '+ref)

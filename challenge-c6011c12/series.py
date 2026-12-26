@@ -137,7 +137,8 @@ def visible_slot(slot,parents):
         values=dict(e.attrib)
         for rule in e.get('style','').split(';'):
             k,_,v=rule.partition(':')
-            if k.strip(): values[k.strip().lower()]=v.strip().lower()
+            if k.strip():
+                values[k.strip().lower()]=re.sub(r'\s*!\s*important\s*$','',v.strip().lower()).strip()
         require(e.tag not in (tag('defs'),tag('symbol'),tag('mask'),tag('clipPath')),'slot outside drawing')
         require(values.get('display')!='none' and values.get('visibility') not in ('hidden','collapse'),
                 'hidden slot or ancestor '+slot.get('id'))
@@ -211,9 +212,10 @@ def style(e,attrs):
     old=[t for t in e.get('style','').split(';') if t.strip() and t.partition(':')[0].strip().lower() not in attrs]
     for k,v in attrs.items():
         v=str(v)
-        require(not re.search(r'[;{}]|url\s*\(',v,re.I),'use literal style values')
+        require(not re.search(r'[;{}]|url\s*\(|!\s*important',v,re.I),'use literal style values')
         e.set(k,v)
-        old.append(k+':'+v)
+        # Inline important beats author stylesheet important rules as well as normal ones.
+        old.append(k+':'+v+' !important')
     e.set('style',';'.join(old))
 def mount(slot,box,path,code,protect=()):
     require(slot.tag==tag('g'), 'use an isolated g as the replaceable art slot')

@@ -65,6 +65,36 @@ def legend_regions(desc,rects,plot,w,h,add,review):
             series=j,anchor_y=y,tol_y=band*.78,axis='horizontal')
 
 
+def axis_ticks(chart,desc,plot,w,h,size,add,review):
+    """For declared linear scales bind each printed tick to its own ordinate."""
+    scale=desc.get('scale',{})
+    low,high,step=[scale.get(k) for k in ('minimum_scale','maximum_scale','major_unit')]
+    if None in (low,high,step):return
+    axis=chart.value_axis._element
+    pos=axis.find(qn('c:tickLblPos'))
+    if pos is not None and pos.get('val')=='none':
+        review('hidden value ticks on a declared axis')
+        return
+    if (not high>low or not step>0 or (high-low)/step>120 or
+            axis.find('.//'+qn('c:logBase')) is not None or
+            pos is not None and pos.get('val') not in ('nextTo','low')):
+        review('nonstandard or dense value axis requires inspection')
+        return
+    l,t,r,b=plot
+    low,high,step=map(lambda u:Decimal(str(u)),(low,high,step))
+    pitch=(b-t)*float(step/(high-low))
+    band=min(pitch*.46,max(6/h,size*.74/h))
+    if band*h<2:
+        review('value axis labels are too close to distinguish')
+        return
+    for j in range(int((high-low)/step)+1):
+        value=low+j*step
+        y=b-float((value-low)/(high-low))*(b-t)
+        label=format_value(value,desc.get('tick_format'))
+        add(label,(max(0,l-(len(label)+2)*size/w),max(0,y-band),l,min(1,y+band)),
+            'axis_tick',tick=j,anchor_y=y,tol_y=band,axis='horizontal')
+
+
 def chart_regions(pg,s,desc,m,add,review):
     chart=s.chart
     xml=chart._element
@@ -99,6 +129,7 @@ def chart_regions(pg,s,desc,m,add,review):
            for sp in ln['spans'] if l-.04<(sp['origin'][0]-m[4])/w<r+.03
            and b<(sp['origin'][1]-m[5])/h<b+.15 and abs(ln['dir'][0])>.9]
     size=min(sizes,default=14)
+    axis_ticks(chart,desc,(l,t,r,b),w,h,size,add,review)
     tick_band=max(.055,min(.19,(1.45*size+4)/h))
     if desc.get('x_title'):
         add(desc['x_title'],(l-.06,b+tick_band*.72,min(1,r+.06),min(1,b+tick_band*2.4)),
@@ -108,8 +139,9 @@ def chart_regions(pg,s,desc,m,add,review):
         add(cat,(cx-step*.5,b,cx+step*.5,min(1,b+tick_band)),'category',category=j,anchor_x=cx,tol_x=step*.28,
             axis='horizontal')
     labels=desc.get('data_labels')
-    if not labels:return
-    if (labels.get('manual') or not labels.get('show_value') or
+    scale=desc.get('scale',{})
+    if not labels and (name!='COLUMN_CLUSTERED' or not scale.get('maximum_scale') or scale.get('minimum_scale')!=0):return
+    if labels and (labels.get('manual') or not labels.get('show_value') or
             any(labels.get(k) for k in ['show_category_name','show_series_name','show_percentage','show_legend_key'])):
         review('point-specific or composite data labels')
         return
@@ -142,6 +174,7 @@ def chart_regions(pg,s,desc,m,add,review):
         top=scale.get('maximum_scale')
         if top and scale.get('minimum_scale')==0 and abs((b-y)-(b-t)*value/top)*h>2:
             review('column height conflicts with the declared scale and source value')
+        if not labels:continue
         fmt=labels.get('number_format')
         if (not fmt or fmt.lower()=='general') and labels.get('number_format_is_linked'):
             fmt=series[i].get('number_format')

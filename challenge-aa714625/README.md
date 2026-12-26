@@ -44,7 +44,7 @@ Python 3.9+，只用标准库、Matplotlib、NumPy、Pillow 和 PyMuPDF（fitz�
 
     python -B deliver.py /input/case.json draft.json /app/output sample.pdf preflight.json
 
-替换实际相对文件名。辅助工具只比对案例编号、常见顶层必填字段、固定值和文件存在性。命令不替代外层任务语义验收。
+替换实际相对文件名。仅外层 deliver.py 需要 jsonschema 4.4 或更高版本，缺少时保留草稿。建议先把附件放入独立工作目录，以 --from 选取文件，复制到空的交付目录。程序检查契约、附件引用和交付目录。PDF 使用 PyMuPDF，位图使用 Pillow。EPS 的字体和线宽仍由导出专用预检负责。独立的三参数导出命令保持原样。
 
 ## 已知限制
 

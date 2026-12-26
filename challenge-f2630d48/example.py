@@ -38,7 +38,24 @@ def example(root,fonts):
     assert feather['versions']['dual']['outside_changed_pixels']==0
     assert result['versions']['dual']['outside_changed_pixels']==0
     assert all(l['deleted'] or l['drawn']==l['expected'] for l in result['versions']['dual']['labels'])
-    assert len(result['versions']['dual']['labels'][0]['lines'])>=3
+    # A CJK font may fit the entire English phrase on one line.
+    # Test actual extents first, then force a wrap using measured advances.
+    label=result['versions']['dual']['labels'][0]
+    rows=label['lines']
+    assert [ln['language'] for ln in rows] in (['zh','en'],['zh','en','en'])
+    assert all(28<=ln['ink'][0]<ln['ink'][2]<=332 and 29<=ln['ink'][1]<ln['ink'][3]<=151 for ln in rows)
+    fs=FontSet(p['fonts'])
+    phrase=label['expected']['en']
+    def width(text):
+        bounds,_=fs.measure(text,label['size'])
+        return math.ceil(bounds[2]-bounds[0])
+    narrow=max(width('Incubation '),width('temperature'))
+    assert narrow<width(phrase)
+    assert len(rows)==(2 if width(phrase)<=304 else 3)
+    for limit,expected in [(narrow,2),(width(phrase)+1,1)]:
+        wrapped=fs.lines(phrase,label['size'],limit)
+        assert len(wrapped)==expected and all(b[2]-b[0]<=limit for b,_,_ in wrapped)
+        assert ''.join(t for _,runs,_ in wrapped for _,t,_ in runs)==phrase
     p['labels'][0]['text']['en']='Part A\nPart B'
     save()
     manual=run(root/'plan.json',root/'manual')

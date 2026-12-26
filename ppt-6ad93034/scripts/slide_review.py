@@ -115,6 +115,8 @@ def summary(plan,pages,audit,folder):
         if render['state']!='exported' or render.get('missing_text_candidates'):
             issues.append('Check PDF against slide')
         for label,values in render.get('legibility',{}).items():
+            if label=='verified_backdrops' and all(v['worst_ratio']>=v['threshold'] for v in values):
+                continue
             if label!='checked' and values:
                 issues.append(dict(review=label,count=len(values) if isinstance(values,list) else values))
         rejected=[e for e in audit.get('rejected',[]) if e['page']==i]

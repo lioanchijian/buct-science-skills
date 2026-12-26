@@ -67,15 +67,45 @@ def confirm_sources(plan,pages,doc):
             sum(r['seconds'] for r in pages)<=plan['budget_s'],'invalid time or page count')
 
 
+def operation(case,plan):
+    """Select the same path during generation and replay. Never ignore edit intent."""
+    scripts=Path(__file__).resolve().parent
+    pages=plan['pages']
+    if 'start' in plan:
+        require(plan['start'] and Path(plan['start']).is_file(),'starting presentation unavailable')
+        if (scripts/'edit.py').is_file():return 'revise'
+        if (scripts/'migrate.py').is_file():return 'migrate'
+        raise ValueError('This skill builds from a template. Do not discard a starting presentation.')
+    require(not any(key in plan for key in ('sha256','start_sha256','page_order','omit','sparse')) and
+            not any(any(k in p for k in ('ops','old_pages','title_from','notes_before')) or
+                    any('from' in b or 'native' in b for b in p.get('blocks',[])) for p in pages),
+            'Missing starting presentation for edit or migration instructions')
+    require(bool(plan.get('template')) and not case.get('start'),'new slides require a template, without a required start')
+    contract=case['output_contract']
+    for pins in (plan.get('layouts'),contract.get('layouts') if isinstance(contract,dict) else None):
+        if pins is None:continue
+        require(isinstance(pins,list),'layouts must be an ordered list')
+        seen=set()
+        for i,pin in enumerate(pins,1):
+            page=pin.get('page',i) if isinstance(pin,dict) else i
+            idx=pin.get('layout_index') if isinstance(pin,dict) else pin
+            require(type(page)==int and 1<=page<=len(pages) and page not in seen and
+                    type(idx)==int and idx>=0 and pages[page-1].get('layout')==idx,
+                    'Template layout missing, conflicting or duplicated at page '+str(page))
+            seen.add(page)
+    return 'build'
+
+
 def reproduce(version,case,work,audit,plan):
     """Reapply the actual plan to original sources without another Office session."""
     fresh=work/'repeat'
     entry=version/'plan.json'
+    mode=operation(load(case),plan)
     with redirect_stdout(io.StringIO()):
-        if (Path(__file__).parent/'edit.py').is_file():
+        if mode=='revise':
             from edit import revise
             baseline=revise(entry,fresh,skip=True)
-        elif (Path(__file__).parent/'migrate.py').is_file():
+        elif mode=='migrate':
             from migrate import migrate
             raw=load(version/'migration.json')['original']
             entry=work/'original.json'
@@ -106,7 +136,7 @@ def reproduce(version,case,work,audit,plan):
 
 def review_figures(pg,slide,doc):
     """Compare uncropped opaque picture interiors at their own coordinates."""
-    import fitz
+    from pdf_api import fitz
     from PIL import Image,ImageChops,ImageStat
     from glyph_regions import shape_frame,corners,bounds
     unit=(pg.rect.width/doc.slide_width,0,0,pg.rect.height/doc.slide_height,0,0)
@@ -135,6 +165,11 @@ def review_figures(pg,slide,doc):
 def review_render(version,audit,doc,work):
     preview=audit.get('preview')
     for k,page in enumerate((preview or {}).get('pages',[]),1):
+        for issue in page.get('unresolved',[]):
+            if issue.get('role')=='pdf_ink' and issue.get('hits'):
+                hit=issue['hits'][0]
+                raise ValueError('Page %d: line crosses digit %s at %s pt. Check the native chart or line.' %
+                                 (k,hit['text'],hit['box_pt']))
         low=page.get('legibility',{}).get('low_contrast',[])
         require(not low,'contrast below threshold on page '+str(k)+' '+str(low[:2]))
     require(isinstance(preview,dict) and preview.get('state')=='exported' and preview.get('object_review')=='matched',
@@ -146,8 +181,12 @@ def review_render(version,audit,doc,work):
             preview.get('deck_sha256')==audit['sha256'],'stale PDF or render source')
     require(len(preview.get('pages',[]))==len(doc.slides)>0,'page count mismatch')
     checked=inspect_export(version/'talk.pdf',work,doc,engine)
+    if engine.startswith('LibreOffice'):
+        import equation_print
+        corners=equation_print.select(load(version/'plan.json'),doc)
+        if corners:checked['print_layout']=equation_print.verify(version,corners)
     require(same_value(checked,preview),'re-read PDF, page images or object checks differ from audit')
-    import fitz
+    from pdf_api import fitz
     with fitz.open(version/'talk.pdf') as pdf:
         for i,sl in enumerate(doc.slides):review_figures(pdf[i],sl,doc)
     for i,(sl,pg) in enumerate(zip(doc.slides,checked['pages']),1):
@@ -232,7 +271,8 @@ def certify(casefile,version,work):
     require(not audit.get('unexpected_pages') and not audit.get('rejected'),'rejected or unexpected edits')
     if 'fidelity' in audit:
         fid=audit['fidelity']
-        require(fid['only_touched_changed'] and not fid['workbook_issues'] and not fid['protected_changed'],
+        require(not fid['workbook_issues'],'Embedded data need review: '+str(fid['workbook_issues'])[:280])
+        require(fid['only_touched_changed'] and not fid['protected_changed'],
                 'protected slide or workbook changed')
     doc=Presentation(version/'talk.pptx')
     require(len(doc.slides)==len(pages)==len(plan['pages'])>0,'incomplete or duplicate pages')
@@ -240,6 +280,9 @@ def certify(casefile,version,work):
     staged=load(dest/'audit.json')
     require(not staged['draft_review']['fill_contract_fields'],'review custom contract fields before completion')
     confirm_sources(plan,pages,doc)
+    from chart_data import verify_deck
+    books=verify_deck(doc)
+    originals=verify_deck(Presentation(plan['start'])) if plan.get('start') else {}
     preview=review_render(version,audit,doc,work)
     retained=[]
     if any(row.get('retained_values') for row in pages):
@@ -253,11 +296,13 @@ def certify(casefile,version,work):
                   source_hashes=sorted({r['sha256'] for pg in pages for r in pg['sources']}),
                   checks=[dict(page=i,sha256=r['sha256'],matched=len(r['object_checks']))
                           for i,r in enumerate(preview['pages'],1)],
-                  authorized=accepted,retained=retained)
+                  authorized=accepted,retained=retained,chart_cells=books,source_chart_cells=originals)
     if 'status' in draft:draft['status']='complete'
+    if 'print_layout' in preview:evidence['print_layout']=preview['print_layout']
     if 'exceptions' in draft:
         draft['exceptions']=accepted+[{'page':i,'uncertainty':pg['uncertainty']}
              for i,pg in enumerate(pages,1) if pg.get('uncertainty')]
+        if 'print_layout' in preview:draft['exceptions'].append({'viewer_note':preview['print_layout']['limitation']})
     if isinstance(draft.get('compliance_checks'),dict):
         draft['compliance_checks']['verified']=evidence
     draft=project(draft,case['output_contract'])

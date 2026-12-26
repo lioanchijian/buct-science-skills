@@ -6,6 +6,49 @@ from claim_check import display_text,numbers,locations,normalized
 from deck import Presentation,slideinfo,digest,render
 
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+_reference=ContextVar('reference_render',default=None)
+
+
+@contextmanager
+def reference_session():
+    """One workflow may reuse its own original PDF. Never reuse a decision or a disk manifest."""
+    token=_reference.set({})
+    try:yield
+    finally:_reference.reset(token)
+
+
+def original_render(ref,folder,old,source_hash,office):
+    from deck import inspect_export
+    from runtime_budget import environment,record
+    if digest(ref)!=source_hash:raise ValueError('copied original changed')
+    memo=_reference.get()
+    key=(source_hash,office,environment())
+    if memo and memo.get('key')==key:
+        root=memo['folder']
+        if (digest(root/'talk.pptx')!=source_hash or digest(root/'talk.pdf')!=memo['pdf'] or
+                any(digest(root/name)!=h for name,h in memo['png'])):
+            raise ValueError('original render changed during handoff')
+        path=folder/'talk.pdf'
+        shutil.copyfile(root/'talk.pdf',path)
+        # Recreate page images from the actual PDF and compare to the first export.
+        proof=inspect_export(path,folder,old,office)
+        if (proof['sha256']!=memo['pdf'] or proof['deck_sha256']!=source_hash or
+                [(p['png'],p['sha256']) for p in proof['pages']]!=memo['png']):
+            raise ValueError('original PDF replay differs')
+        record('reference.rechecked',source=source_hash,pdf=proof['sha256'])
+        return proof
+    proof=render(ref,folder,old)
+    if memo is not None and proof['state']=='exported' and proof['office']==office:
+        if proof['deck_sha256']!=source_hash:raise ValueError('reference source changed during render')
+        memo.update(key=key,folder=folder,pdf=proof['sha256'],
+                    png=[(p['png'],p['sha256']) for p in proof['pages']])
+        record('reference.rendered',source=source_hash,pdf=proof['sha256'])
+    return proof
+
+
 def keys(text):
     return Counter(k for k,_ in numbers(text))
 
@@ -180,7 +223,7 @@ def certify_retained(plan,pages,doc,version,work,audit):
     ref=folder/'talk.pptx'
     shutil.copyfile(src,ref)
     old=Presentation(ref)
-    proof=render(ref,folder,old)
+    proof=original_render(ref,folder,old,plan['sha256'],audit['preview']['office'])
     if proof['state']!='exported' or proof['office']!=audit['preview']['office']:
         raise ValueError('reference render unavailable or incomparable')
     results=[]

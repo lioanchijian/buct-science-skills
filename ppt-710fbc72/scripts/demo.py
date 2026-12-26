@@ -95,7 +95,7 @@ def check(d):
         raise AssertionError('Source changed after build')
     (d/'excerpt.txt').write_bytes(orig)
     print('PASS quote location, number context, packaged image and stale-source refusal')
-    import fitz
+    from pdf_api import fitz
     pdf=fitz.open()
     pg=pdf.new_page()
     pg.insert_text((60,70),'Figure 1. Example')

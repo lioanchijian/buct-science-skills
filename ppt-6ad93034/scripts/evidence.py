@@ -47,8 +47,19 @@ def located(src,f):
         if not (0<=idx<len(r)):return None,'unverified'
         raw=r[idx]
         u=re.search(r'[\[(]([^()\[\]]+)[\])]\s*$',headers[idx])
-        unit=next((r[j] for j,h in enumerate(headers) if h.strip().lower() in ('unit','units','单位')),u[1] if u else '')
-        if unit and src.get('unit') and str(src['unit'])!=unit:return None,'unit_conflict'
+        from claim_check import normalized,header_unit,observations,bind_unit
+        units={normalized(r[j]).strip() for j,h in enumerate(headers)
+               if h.strip().lower() in ('unit','units','单位') and r[j].strip()}
+        declared=header_unit(headers[idx]) or (normalized(u[1]).strip() if u else '')
+        if declared:units.add(declared)
+        if len(units)>1:return None,'unit_conflict'
+        unit=next(iter(units),'')
+        if unit and src.get('unit') and normalized(src['unit']).strip()!=unit:return None,'unit_conflict'
+        for key,_,observed in observations(raw):
+            if bind_unit(key,observed,header_unit(unit)) is None:return None,'unit_conflict'
+        if any(key[2] for key,_,_ in observations(raw)) and not header_unit(unit):
+            # An exact CSV cell citation may not suppress the rate sign.
+            if normalized(src['quote']).strip()!=normalized(raw).strip():return None,'unit_unverified'
         if src.get('unit') and not unit:return None,'unit_unverified'
         if unit:src['evidence_unit']=unit
         src['evidence_row']=n

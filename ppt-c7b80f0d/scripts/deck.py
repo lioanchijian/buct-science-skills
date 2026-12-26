@@ -86,7 +86,7 @@ def paper_box(pg):
 
 
 def paper(path,dest):
-    import fitz
+    from pdf_api import fitz
     with fitz.open(path) as pdf:
         if pdf.needs_pass:
             raise ValueError('Encrypted PDF. Request authorized readable copy.')
@@ -98,7 +98,7 @@ def paper(path,dest):
         print(len(pdf),'PDF pages ->',dest)
 
 def crop(path,page,rect,dest):
-    import fitz
+    from pdf_api import fitz
     with fitz.open(path) as pdf:
         if not 1<=page<=len(pdf):
             raise ValueError('Bad PDF page')
@@ -274,6 +274,8 @@ from evidence import located,match_glyphs
 
 def sources(page,issues):
     rows=[]
+    native={}
+    fingerprints={}
     if not page['sources']:
         raise ValueError('Every page requires evidence')
     for original in page['sources']:
@@ -289,7 +291,7 @@ def sources(page,issues):
         raw=None
         location='manual'
         if f.suffix.lower()=='.pdf':
-            import fitz
+            from pdf_api import fitz
             with fitz.open(f) as doc:
                 if type(src.get('page')) is not int or not (1<=src['page']<=len(doc)):
                     raise ValueError('Bad PDF page for '+src['loc'])
@@ -301,6 +303,9 @@ def sources(page,issues):
                         raise ValueError('Source rectangle outside page')
                     location='rectangle_in_bounds'
                 if src.get('quote'): raw=pg.get_text(clip=clip if 'rect' in src else None)
+        elif f.suffix.lower()=='.pptx' and 'object_path' in src:
+            from slide_source import read_native
+            raw,location=read_native(src,f,native,describe_chart)
         elif src.get('quote') and f.suffix.lower() in ['.csv','.txt','.md','.json','.tsv']:
             raw,location=located(src,f)
         if raw is None:
@@ -318,7 +323,8 @@ def sources(page,issues):
                 if norm(raw).count(quote)!=1:status='unverified'
                 else:location='unique_on_page'
             if status!='matched': issues.append('Verify extract at '+src['loc'])
-        fingerprint=digest(f)
+        if f not in fingerprints:fingerprints[f]=digest(f)
+        fingerprint=fingerprints[f]
         if src.get('sha256') and src['sha256']!=fingerprint:
             raise ValueError('Source revision differs: '+src['loc'])
         rows.append(dict(src,sha256=fingerprint,quote_check=status,location_check=location))
@@ -393,7 +399,7 @@ def render(src,folder,p):
     office=shutil.which('soffice') or shutil.which('libreoffice')
     if not office:
         return dict(state='unavailable',reason='LibreOffice missing')
-    import fitz
+    from pdf_api import fitz
     with tempfile.TemporaryDirectory() as tmp:
         version=subprocess.check_output([office,'--version'],timeout=remaining(15,4),text=True).strip()
         cmd=[office,'-env:UserInstallation='+(Path(tmp)/'profile').as_uri(),'--headless',
@@ -423,43 +429,68 @@ def light(rgb):
     return .2126*x[0]+.7152*x[1]+.0722*x[2]
 
 
-def uniform_backdrop(page,rect,bg,fg,samples,cache):
-    """Exclude glyph antialiasing only with independent evidence of a solid PDF backdrop."""
-    import fitz
-    if page.rotation or fg==bg:return False
+def solid_rectangle(item,rect):
+    """PDF writers use either re or a closed path of four connected edges."""
+    if item['fill_opacity']!=1:return False
+    paths=item['items']
+    if len(paths)==1:return paths[0][0]=='re' and paths[0][1].contains(rect)
+    if len(paths)!=4 or any(p[0]!='l' for p in paths):return False
+    if any(p[2]!=paths[(i+1)%4][1] for i,p in enumerate(paths)):return False
+    r=item['rect']
+    if not r.contains(rect):return False
+    if any(a.x!=b.x and a.y!=b.y for _,a,b in paths):return False
+    return {tuple(path[1]) for path in paths}=={tuple(p) for p in (r.tl,r.tr,r.bl,r.br)}
+
+
+def vector_backdrop(page,rect,bg,fg,samples,cache):
+    """Prove uniform fill or one thin, opaque neutral line *behind* black text."""
+    if page.rotation or fg==bg:return None
     try:
         if 'log' not in cache:
             cache['log']=page.get_bboxlog()
             cache['paths']={v['seqno']:v for v in page.get_drawings()}
-        text_count=0
-        fill_count=0
+        ink=fills=0
+        rule=None
         for seq,(op,box,*_) in enumerate(cache['log']):
             if not rect.intersects(box):continue
             if op=='fill-text':
-                text_count+=1
+                ink+=1
                 continue
-            if op!='fill-path' or text_count:return False
+            if ink or op not in ('fill-path','stroke-path'):return None
             item=cache['paths'][seq]
-            if item['fill_opacity']!=1 or len(item['items'])!=1:return False
-            path=item['items'][0]
-            if path[0]!='re' or not path[1].contains(rect):return False
-            if tuple(round(c*255) for c in item['fill'])!=bg:return False
-            fill_count+=1
-        if text_count!=1 or not fill_count:return False
-        # Every sampled pixel must lie on the RGB segment between ink and paper.
+            if op=='stroke-path':
+                from pdf_ink import stroke_clear
+                if stroke_clear(item,rect):continue
+            if op=='fill-path':
+                if rule or not solid_rectangle(item,rect):return None
+                if tuple(round(c*255) for c in item['fill'])!=bg:return None
+                fills+=1
+                continue
+            if (rule or not fills or fg!=(0,0,0) or bg!=(255,255,255) or
+                item['type']!='s' or item['stroke_opacity']!=1 or not 0<item['width']<=1 or
+                len(item['items'])!=1 or item['items'][0][0]!='l'):return None
+            _,a,b=item['items'][0]
+            if (a.y!=b.y or not rect.y0<=a.y<=rect.y1 or
+                    min(a.x,b.x)>rect.x0 or max(a.x,b.x)<rect.x1):return None
+            rgb=tuple(round(v*255) for v in item['color'])
+            if len(rgb)!=3 or len(set(rgb))!=1:return None
+            rule=rgb
+        if ink!=1 or not fills:return None
         axis=max(range(3),key=lambda i:abs(fg[i]-bg[i]))
         for color in samples:
             t=(color[axis]-bg[axis])/(fg[axis]-bg[axis])
             if not 0<=t<=1 or any(abs(c-(b+t*(f-b)))>2 for c,b,f in zip(color,bg,fg)):
-                return False
-        return True
+                return None
+        # For neutral black-on-white the line itself, not any antialiased
+        # pixel, gives the darkest possible paper and the worst contrast.
+        return [bg,rule] if rule else [bg]
     except (AttributeError,IndexError,TypeError,ValueError,KeyError,RuntimeError):
-        return False
+        return None
 
 
 def review_print(page,bitmap,spans):
     """Contrast is a screening estimate. Never recolor scientific data automatically."""
-    import fitz
+    from pdf_api import fitz
     from collections import Counter
     result=dict(checked=0,low_contrast=[],mixed_background=[],outside=[],unmeasured=0)
     cache={}
@@ -489,14 +520,18 @@ def review_print(page,bitmap,spans):
         bg,n=samples.most_common(1)[0]
         plausible=[color for color,freq in samples.most_common() if freq>=6 and color!=fg]
         if bg==fg:plausible.append(bg)
-        if (len(plausible)>1 and n>=42 and s.get('alpha',255)==255
-                and uniform_backdrop(page,rect,bg,fg,samples,cache)):
-            plausible=[bg]
+        proof=None
+        if len(plausible)>1 and n>=42 and s.get('alpha',255)==255:
+            proof=vector_backdrop(page,rect,bg,fg,samples,cache)
+            if proof:plausible=proof
         ratios=[]
         for color in plausible:
             a,b=sorted([light(color),light(fg)])
             ratios.append(((b+.05)/(a+.05),color))
-        mixed=(n<42 or len(plausible)>1 or s.get('alpha',255)!=255)
+        if proof and len(proof)==2:
+            result.setdefault('verified_backdrops',[]).append(dict(info,threshold=threshold,
+                rule_rgb='#%02X%02X%02X'%proof[1],worst_ratio=round(min(ratios)[0],3)))
+        mixed=(n<42 or (len(plausible)>1 and not proof) or s.get('alpha',255)!=255)
         if mixed:
             result['mixed_background'].append(dict(info,background_samples=n,threshold=threshold,
                 sampled_ratios=[round(x[0],3) for x in ratios]))
@@ -512,7 +547,7 @@ def review_print(page,bitmap,spans):
 
 
 def inspect_export(path,folder,p,version):
-    import fitz
+    from pdf_api import fitz
     audit=[]
     with fitz.open(path) as doc:
         for i,pg in enumerate(doc):
@@ -522,8 +557,11 @@ def inspect_export(path,folder,p,version):
             raw=norm(pg.get_text())
             spans=[s for b in pg.get_text('dict',flags=0)['blocks'] for l in b.get('lines',[]) for s in l['spans']]
             lost,matched=match_glyphs(pg,p,i,text_of,describe_chart,norm) if i<len(p.slides) else ([],[])
+            from pdf_ink import audit as inspect_ink
+            ink=inspect_ink(pg,matched,solid_rectangle)
             audit.append(dict(png=name,sha256=digest(folder/name),missing_text_candidates=lost,object_checks=matched,
-                              unresolved=[m for m in matched if m.get('status')=='review'],
+                              unresolved=[m for m in matched if m.get('status')=='review']+ink['review'],
+                              unembedded_fonts=ink['unembedded_fonts'],replacement_glyphs=ink['replacement_glyphs'],
                               legibility=review_print(pg,bitmap,spans),fonts=sorted({s['font'] for s in spans}),
                               ink_rgb=sorted({'#%06X'%s['color'] for s in spans if isinstance(s.get('color'),int)}),
                               min_pt=min((round(s['size'],1) for s in spans),default=None),

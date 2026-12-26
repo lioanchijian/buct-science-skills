@@ -20,6 +20,11 @@ def bind_page(page,result,option):
         chosen=slots[b['from']]
         if b.get('slot',chosen['slot'])!=chosen['slot']:raise ValueError('requested slot changed')
         b['slot']=chosen['slot']
+        if 'chart_box' in chosen:
+            if (chosen['role']!='chart' or b.get('retain_native') is not True or
+                    'box' in b or 'abs_pt' in b):
+                raise ValueError('Only automatic native chart placement may use the title inset')
+            b['box']=chosen['chart_box']
         if chosen['role'] in ('table','text') and 'pt' not in b:
             ceiling=chosen['max_estimated_pt']
             b['pt']=min(ceiling,18 if chosen['role']=='table' else 21)

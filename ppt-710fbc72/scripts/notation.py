@@ -65,3 +65,31 @@ def verify(sl,checks):
         if capture(tf)!=rows or tf.text!=flatten(rows):
             raise ValueError('Scientific text changed on reopen, object '+str(shape_id))
     return len(checks)
+
+
+def table_alignment(table):
+    """Preserve explicit alignment of merged headers and numeric paragraphs."""
+    from pptx.enum.text import PP_ALIGN
+    result=[]
+    for i,row in enumerate(table.rows):
+        for j,cell in enumerate(row.cells):
+            if cell.is_spanned:continue
+            for k,p in enumerate(cell.text_frame.paragraphs):
+                if p.alignment is not None:
+                    result.append([i,j,k,PP_ALIGN.to_xml(p.alignment)])
+    return result
+
+
+def check_alignment(table,expected,apply=False):
+    from pptx.enum.text import PP_ALIGN
+    seen=set()
+    for i,j,k,style in expected:
+        if any(type(x)!=int or x<0 for x in (i,j,k)) or (i,j,k) in seen:
+            raise ValueError('Invalid or repeated table paragraph')
+        seen.add((i,j,k))
+        cell=table.cell(i,j)
+        if cell.is_spanned:raise ValueError('Check alignment at merge origin')
+        para=cell.text_frame.paragraphs[k]
+        wanted=PP_ALIGN.from_xml(style)
+        if apply:para.alignment=wanted
+        if para.alignment!=wanted:raise ValueError('Table alignment changed at '+str((i,j,k)))

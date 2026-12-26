@@ -1,7 +1,6 @@
 """Reachability, isolated writes and independent workbook checks for native Office charts."""
 from collections import defaultdict,Counter
-from io import BytesIO
-import math,posixpath,zipfile
+import posixpath,zipfile
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 from pptx.oxml.ns import qn
@@ -62,45 +61,7 @@ def ensure_private(sl,shape):
     if uses==1:sl.part.drop_rel(rid)
     if shape.chart_part is not private:raise ValueError('Chart fork did not bind')
 
-def check_chart(chart):
-    from openpyxl import load_workbook
-    from openpyxl.utils.cell import range_boundaries
-    books=[r for r in chart.rels.values() if r.reltype.endswith('/package') and not r.is_external]
-    if len(books)!=1:raise ValueError('No unique embedded worksheet')
-    book=load_workbook(BytesIO(books[0].target_part.blob),read_only=True,data_only=True)
-    seen=0
-    try:
-        tree=ET.fromstring(chart.blob)
-        for ser in tree.iter(qn('c:ser')):
-            for ref in ser.iter():
-                kind=ref.tag.split('}')[-1]
-                if kind not in ('numRef','strRef'):continue
-                num=kind=='numRef'
-                formula=ref.findtext(qn('c:f')) or ''
-                sheet,sep,addr=formula.rpartition('!')
-                if not sep:raise ValueError('Missing worksheet range')
-                sheet=sheet.strip("'").replace("''","'")
-                c1,r1,c2,r2=range_boundaries(addr.replace('$',''))
-                if not all([c1,r1,c2,r2]) or (c2!=c1 and r2!=r1) or max(c2-c1,r2-r1)>100000:raise ValueError('Review chart range '+formula)
-                cache=ref.find(qn('c:numCache' if num else 'c:strCache'))
-                if cache is None:raise ValueError('No chart cache '+formula)
-                n=(c2-c1+1)*(r2-r1+1)
-                if int(cache.find(qn('c:ptCount')).get('val'))!=n:raise ValueError('Chart count mismatch '+formula)
-                pts=cache.findall(qn('c:pt'))
-                values={int(p.get('idx')):p.findtext(qn('c:v')) for p in pts}
-                if len(values)!=len(pts) or not set(values)<=set(range(n)):raise ValueError('Chart index mismatch')
-                raw=[v for row in book[sheet].iter_rows(min_row=r1,max_row=r2,min_col=c1,max_col=c2,values_only=True) for v in row]
-                if len(raw)!=n:raise ValueError('Incomplete worksheet '+formula)
-                for i,x in enumerate(raw):
-                    y=values.get(i)
-                    ok=(x is None and y in (None,''))
-                    if x is not None and y is not None:
-                        ok=(type(x) in (int,float) and math.isfinite(x) and math.isclose(float(y),x,abs_tol=0,rel_tol=1e-12)) if num else str(x)==y
-                    if not ok:raise ValueError('Workbook/cache mismatch '+formula+' at item '+str(i+1))
-                    seen+=1
-        if not seen:raise ValueError('No comparable native chart ranges')
-        return seen
-    finally:book.close()
+from chart_data import check_chart
 
 def audit_workbooks(p,pages):
     output={}

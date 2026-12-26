@@ -62,6 +62,17 @@ def arrange(table,spec,rect):
                 setattr(part,axis,amount)
     for a,b,c,d in spec.get('merges',[]):
         table.cell(a,b).merge(table.cell(c,d))
+    # Explicitly encode the header intended by the generated table. Impress
+    # can otherwise lose its emphasis on import. Never style an existing edit.
+    header=spec.get('first_row',table.first_row)
+    if not isinstance(header,bool):raise ValueError('first_row must be boolean')
+    table.first_row=header
+    if header:
+        for cell in table.rows[0].cells:
+            if cell.is_spanned:continue
+            for p in cell.text_frame.paragraphs:
+                # Inherit at paragraph level. Run emphasis belongs to the source notation.
+                p.font.bold=True
 
 
 def verify_grid(table,spec):

@@ -5,21 +5,29 @@ description: 将论文、研究资料和指定 PPTX 模板转换为可讲解的�
 
 # 从可证实的结论倒排报告
 
-## 按论文和模板新建
+## 1. 核对工单并用论文和模板新建
 
-先读实际 case.json、任务书、输出契约和素材。核对 case_id、受众、语言、页面与时间限制、允许改动的范围和目标文件名。根据证据生成本案 request.json，禁止用样例替代原始数据。用 deck.py 的 paper 和 inspect 读取论文、模板。用原文页码、真实短引文和图框定位证据，逐页写标题、讲稿、秒数、模板版式与槽位。按 [生成计划](references/plan.md) 填 template、pages 和 blocks。保留图的坐标轴、比例和单位，数据不足时不补画结果。
+先打开 case.json、任务说明和实际素材，确认 case_id、output_contract、允许更改的范围、语言、受众、页数与时间。相对路径以当前执行目录为准。示例命令从技能目录运行，技能只读时从工作区用脚本绝对路径调用。
 
-从技能目录调用，四个位置参数依次为工单、真实计划、独立工作目录和空输出目录。相对素材路径相对于执行目录。技能目录只读时用脚本绝对路径，从工作目录运行。可信本地文件可在 Windows 选择 SLIDE_RENDERER=powerpoint，否则脚本寻找 LibreOffice。
+    python3 -B scripts/deck.py paper paper.pdf paper.json
+    python3 -B scripts/deck.py inspect template.pptx layout.json
 
-    python -B scripts/workflow.py case.json request.json work output
+先从论文中选出能支持结论的结果及限制。用物理页码定位原文、图注和表格，再检查模板中的真实占位符。按[生成计划](references/plan.md)写 request.json。template 指向原模板，target_sha256 取自扫描。每页写明确的 title、layout、notes 及 blocks，每个块绑定 slot。图片保留完整坐标、单位和图注，表格或图表有数据时优先重建原生对象。
 
-## 交付前复查
+计划顶层包括 case_id、audience、budget_s、changes、pages。每页给出 role、claim、seconds、sources、uncertainty。每条来源包含 file、loc、quote 和 supports。PDF 另填从 1 开始的 page，必要时指定 rect。可直接引用[原稿中的对象](references/plan.md#原稿中的对象)，不抄造证据。按证据组织问题、方法、可核查的结果和适用边界。观测值不足以支持推断时明确限制，不补写不存在的结果。
 
-1. 打开 output/result.json、可编辑演示稿和实际导出件，核对工单全部字段、附件及顺序。检查图表坐标、图例、缺测、置信区间、原生对象、合并单元格、讲稿、页码、引文和未授权区域。用最终页图检查遮挡、裁切、字体和对比度。不得因数值相同就推定为同一指标。
-2. workflow.py 调用 completion.py 复读来源、重建计划、比对工作簿及渲染结果。检查 work/state.json、对应 run 目录的 events.jsonl、verification.json 或 review 和版本目录的 audit.json。出现 partial 时逐项报告原因和最后可复核的成果，不得手改为 complete。无有效输出时报告中断并保留工作目录。
-3. 按平台 64 次请求和 900 秒上限安排，内部目标为 48 次请求和 720 秒。脚本能测量本地耗时，Agent 请求次数需要在会话中另记。必要时用 --budget-s 缩短本次剩余时限，预留复查和交付时间。
-4. 仅当工单、计划、输入、脚本、渲染环境和模式未变，且已有可复核检查点时，才可用原工作目录恢复到新输出目录。原先用 --choose 的任务须保留此参数。变更计划或环境请换工作目录。
+遇到百分比或千分比，先看跨列表头和图表轴，再核对原始单元格及引文。例如表头为“损失率（%）”、原格为“2.40”时，保留显示精度，并引用含单位的原文或能回查表头的原生对象。不要把无单位的 2.40、2.40‰ 或 0.024 直接当作同一条证据。导出后放大核对数字附近的线条与单位。
 
-    python -B scripts/workflow.py case.json request.json work output-rechecked --resume
+## 2. 生成、实物核验与交付
 
-[分步命令、其他工作模式与失败恢复](references/recovery.md)给出详细字段、源文件扫描与手工核对步骤。只有明确要求的附件可交付，原始资料、缓存和复核中间件留在工作区。
+    python3 -B scripts/workflow.py case.json request.json work output
+
+Linux 使用环境已有的 LibreOffice Impress 与中文字库。Windows 仅对受信任的本地文件可设 SLIDE_RENDERER=powerpoint。使用独立 work 和空 output。执行前检查[依赖与计划字段](references/plan.md)。按 64 次请求、900 秒的总预算规划，主流程目标不超过 48 次、720 秒，给恢复留 16 次、180 秒。脚本只记录本地耗时，请另计 Agent 请求。可用 `--budget-s` 缩短本次上限。
+
+## 3. 读回结果，再决定能否完成
+
+打开 output/result.json、原生稿和导出件。逐页对照数值、单位、图例、刻度、引文、缺字、遮挡、原稿保护区和备注。只交契约要求的文件，未要求的核验明细留在 work。检查 work/state.json 和对应 run 目录的 verification.json、audit.json 与复核原因。退出码为零仍可能是 partial，须说明未解决的页和对象，禁止手改状态。
+
+若素材、计划、脚本、环境和模式完全一致，可从已有版本恢复到新输出目录。原用 `--choose` 时保留该选项。原件或计划有改动须用新的 work。详见[分步恢复](references/recovery.md)。
+
+    python3 -B scripts/workflow.py case.json request.json work output-rechecked --resume
