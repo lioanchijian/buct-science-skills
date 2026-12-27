@@ -58,10 +58,15 @@ def confirm_sources(plan,pages,doc):
         require(not row['issues'],'unresolved issues on page '+str(i)+': '+str(row['issues'])[:220])
         require(same_value(geometry(pg,doc),row['geometry']),'stale geometry')
         from claim_check import inspect_page
+        from statement_check import review
+        checked=review(row)
+        require(same_value(checked,row.get('statement_review',{})),'stale statement evidence on page '+str(i))
+        require(not checked['issues'],'page '+str(i)+' statement review '+str(checked['issues'][:2])[:460])
         for rec in inspect_page(row)+row.get('number_review',[]):
             require(rec.get('state')=='quote_token' and rec.get('source_numbers') and
                     rec.get('unit_review') in (None,'converted'),
-                    'unverified value, context or unit on page '+str(i)+': '+str(rec.get('literal')))
+                    'unverified value, context or unit on page '+str(i)+': '+str(rec.get('literal'))+
+                    ' '+str(rec.get('group_review') or rec.get('unit_review') or ''))
         require(not row.get('possible_old_values'),'verify replaced values in other locations')
     require(len(doc.slides)==plan.get('count',len(pages)) and
             sum(r['seconds'] for r in pages)<=plan['budget_s'],'invalid time or page count')
@@ -259,7 +264,9 @@ def certify(casefile,version,work):
     plan=load(version/'plan.json')
     require(audit['artifact']=='talk.pptx' and audit['page_map']=='pages.json' and
             audit['sha256']==sha(version/'talk.pptx'),'presentation audit mismatch')
-    require(not audit.get('unexpected_pages') and not audit.get('rejected'),'rejected or unexpected edits')
+    conflicts=audit.get('rejected') or audit.get('unexpected_pages')
+    if conflicts:
+        raise ValueError('rejected or unexpected edits: '+str(conflicts[:2] if isinstance(conflicts,list) else conflicts)[:320])
     if 'fidelity' in audit:
         fid=audit['fidelity']
         require(not fid['workbook_issues'],'Embedded data need review: '+str(fid['workbook_issues'])[:280])
@@ -270,6 +277,8 @@ def certify(casefile,version,work):
     with redirect_stdout(io.StringIO()):draft=stage(casefile,version,dest)
     staged=load(dest/'audit.json')
     require(not staged['draft_review']['fill_contract_fields'],'review custom contract fields before completion')
+    from order_check import check
+    constraints=check(casefile,plan,len(doc.slides))
     confirm_sources(plan,pages,doc)
     from chart_data import verify_deck
     books=verify_deck(doc)
@@ -288,6 +297,7 @@ def certify(casefile,version,work):
                   checks=[dict(page=i,sha256=r['sha256'],matched=len(r['object_checks']))
                           for i,r in enumerate(preview['pages'],1)],
                   authorized=accepted,retained=retained,chart_cells=books,source_chart_cells=originals)
+    if constraints:evidence['order']=constraints
     if 'status' in draft:draft['status']='complete'
     if 'exceptions' in draft:
         draft['exceptions']=accepted+[{'page':i,'uncertainty':pg['uncertainty']}

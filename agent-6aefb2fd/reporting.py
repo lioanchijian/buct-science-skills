@@ -3,6 +3,63 @@ import math
 import re
 
 
+def unit_review(c, decisions, summary=None):
+    spec=c['welch']
+    if not isinstance(spec,dict):raise ValueError('welch must be an object')
+    order=spec.get('order')
+    if not isinstance(order,list) or len(order)!=2 or order[0]==order[1]:
+        raise ValueError('Specify two distinct groups in welch.order')
+    issues=[]
+    # A row identifier cannot override the experimental unit declared by the plan.
+    key=c.get('unit_id',spec.get('unit_id',c.get('id')))
+    fields=key if isinstance(key,list) else [key]
+    if not fields or any(not isinstance(f,str) or not f.strip() or f in (c.get('group'),c.get('x'),c.get('y'))
+                         or f not in decisions[0]['raw'] for f in fields) or len(set(fields))!=len(fields):
+        raise ValueError('Identify independent observations with welch.unit_id (field or list). Never use the outcome or group.')
+    seen={}
+    missing=[]
+    total=0
+    codes=set()
+    for scope,plan in (('plan',c),('welch',spec)):
+        other=plan.get('unit_id',fields)
+        other=other if isinstance(other,list) else [other]
+        if len(other)!=len(fields) or any(f not in other for f in fields):
+            issues.append(scope+'.unit_id')
+        missing_codes=plan.get('missing_ids',[])
+        if not isinstance(missing_codes,list) or not all(isinstance(x,str) for x in missing_codes):
+            raise ValueError('invalid missing_ids')
+        codes.update(x.strip() for x in missing_codes)
+        for flag in ('paired','matched','repeated_measures','clustered','repeated','pair','pair_id',
+                     'matched_id','cluster_id','cluster','block_id','subject_pair'):
+            if flag in plan and plan[flag] is not False and plan[flag] is not None:
+                issues.append(scope+'.'+flag)
+        if 'independent' in plan and plan['independent'] is not True:
+            issues.append(scope+'.independent')
+        if 'design' in plan and str(plan['design']).strip().casefold() not in (
+                'independent','independent_groups','independent groups','between-subjects','unpaired','独立组','独立样本'):
+            issues.append(scope+'.design')
+    if summary is not None:
+        if not isinstance(spec.get('independent_units'),str) or not spec['independent_units'].strip():
+            issues.append('welch.independent_units')
+        rows={row['group']:row for row in summary}
+        if any(name not in rows or rows[name]['n']<2 for name in order):
+            issues.append('welch.order/n')
+        elif any(not rows[name]['sd'] or not math.isfinite(rows[name]['sd']) for name in order):
+            issues.append('welch.sd')
+    for item in decisions:
+        if item['action']!='keep' or item['group'] not in order:continue
+        total+=1
+        ident=tuple('' if item['raw'][f] is None else str(item['raw'][f]).strip() for f in fields)
+        if any(not x or x in codes for x in ident):
+            missing.append(item['index'])
+            continue
+        seen.setdefault(ident,[]).append((item['index'],item['group']))
+    conflicts=[dict(rows=[i for i,g in hits],cross_group=len({g for i,g in hits})>1)
+               for hits in seen.values() if len(hits)>1]
+    return dict(fields=fields,rows=total,unique=len(seen),missing=missing,conflicts=conflicts,
+                design_issues=issues,passed=not missing and not conflicts and not issues)
+
+
 def welch(c,summary):
     if 'welch' not in c:return None
     spec=c['welch']
@@ -52,7 +109,9 @@ def report(c,evidence,english,caption,fmt):
     if lang not in ('en','zh'):raise ValueError('report_language must be en or zh')
     cn=lang=='zh'
     rows=evidence['summary']
-    test=welch(c,rows)
+    review=evidence.get('unit_review')
+    blocked=review is not None and not review['passed']
+    test=None if blocked else welch(c,rows)
     kind=c.get('kind')
     interval=kind=='bar' and c.get('error')=='ci95'
     if cn:
@@ -116,7 +175,22 @@ def report(c,evidence,english,caption,fmt):
                 'The t procedure requires independent observations and an adequate normal approximation. Check units, outliers and sample sizes.']
     lines+=['','组间差异不能单独支持因果推断。检查排除记录带来的选择偏倚。' if cn else
             'Group differences alone do not establish causality. Inspect the exclusion log for selection effects.']
-    if 'report_template' in c:
+    if review:
+        n,k=review['rows'],review['unique']
+        lines+=['',f'比较范围内纳入 {n} 行，识别到 {k} 个不同实验单位。编号唯一不保证独立性。' if cn else
+                 f'{n} included rows in comparison, {k} distinct units. Unique keys do not establish independence.']
+        if blocked:
+            affected=sorted(review['missing']+[i for conflict in review['conflicts'] for i in conflict['rows']])
+            lines+=['已暂停独立组检验及模板结论。' if cn else 'Independent test and template withheld.']
+            if affected:
+                lines+=[('请核查缺失或重复的实验单位，原始行 ' if cn else
+                         'Check missing or repeated units at source rows ')+str(affected)]
+            if review.get('design_issues'):
+                lines+=[('请核查实验设计、单位定义、组内样本量或变异，涉及 ' if cn else
+                         'Check design, unit identification, sample size or variability in ')+', '.join(review['design_issues'])]
+                lines+=['配对、重复或聚类数据须另选适用的方法。' if cn else
+                        'Use a design-appropriate method for paired, repeated or clustered observations.']
+    if 'report_template' in c and not blocked:
         context=dict(evidence,groups={str(s['group']):s for s in rows})
         if len(rows)>1:context['mean_difference']=test['difference'] if test else rows[0]['mean']-rows[1]['mean']
         narrative,fields=bind(c['report_template'],context,fmt)

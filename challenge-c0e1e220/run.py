@@ -400,7 +400,7 @@ def analyze(rows,j,cfg,a,b,rng,out,index,locked,r):
 def run(plan,out):
     out.mkdir(parents=True,exist_ok=False)
     r=dict(status='partial',alerts=[],jobs=[],python=platform.python_version(),numpy=np.__version__,
-           scipy=scipy.__version__,sqlite=sqlite3.sqlite_version,implementation='1.7.0')
+           scipy=scipy.__version__,sqlite=sqlite3.sqlite_version,implementation='1.8.0')
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('default')
         try:

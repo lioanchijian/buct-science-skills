@@ -28,7 +28,7 @@ def decode_text(path, encoding=None):
 
 # Avoid broad NFKC, which would turn an exponent in a unit into a normal digit.
 WIDE = {ord(s)+0xFEE0:ord(s) for s in
-        '0123456789+-.,%/<>^=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'}
+        '0123456789+-.,%/<>^=()ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'}
 POWER = str.maketrans('⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹', '+-0123456789')
 INVISIBLE = dict.fromkeys(map(ord,'\u200b\u200c\u200d\ufeff'))
 OPTIONS = {'ref','width','zero_width','group','powers','footnotes','embedded_units','allow_embedded_only',
@@ -211,7 +211,9 @@ def repair(raw,raw_unit,m):
                     stem=stem[:-len(mark)].rstrip()
                     text=step('value','footnote_before_unit',text,stem+' '+suffix)
                     break
-            if not stem or not (stem[-1].isdigit() or stem[-1] in '.,'):
+            # Only recognize a separated, dictionary-listed missing token.
+            coded=bool(stem and stem in m.get('codes',{}) and text[:-len(suffix)][-1:].isspace())
+            if not stem or not (coded or stem[-1].isdigit() or stem[-1] in '.,'):
                 continue
             if not unit and spec.get('allow_embedded_only'):
                 unit=step('unit','from_suffix',unit,suffix)
@@ -219,6 +221,29 @@ def repair(raw,raw_unit,m):
                 return text,unit,log,'unit_conflict'
             text=step('value','unit_suffix',text,stem)
             break
+    if spec.get('powers') and m.get('plusminus'):
+        shared=re.fullmatch(r'\(([^()]+)\)\s*[×xX·]\s*10(?:\s*\^\s*([−+\-]?[0-9]+)|([⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+))',text)
+        if shared:
+            pair=uncertainty_parts(shared[1],m)
+            if not isinstance(pair,tuple):return text,unit,log,'parse_error'
+            exponent=(shared[2] or shared[3]).translate(POWER).replace('−','-')
+            # Validate the unscaled mantissas first; a missing code is not a number.
+            expanded=[]
+            def decimal_token(v):
+                return Decimal(v.replace('−','-').replace(m.get('decimal','.'),'.'))
+            for side in pair:
+                plain,u,_,issue=repair(side,unit,dict(m,plusminus=None))
+                if issue or u!=unit:return text,unit,log,issue or 'unit_conflict'
+                if plain in m.get('codes',{}):return text,unit,log,'missing_component'
+                if not re.fullmatch(r'[+−-]?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)',plain):
+                    return text,unit,log,'parse_error'
+                if m.get('numeric_codes'):
+                    for code in m.get('codes',{}):
+                        try: same=decimal_token(code_spelling(code,m))==decimal_token(plain)
+                        except ArithmeticError:continue
+                        if same:return text,unit,log,'missing_component'
+                expanded.append(plain+'E'+exponent)
+            text=step('value','shared_power10',text,' ± '.join(expanded))
     parts=uncertainty_parts(text,m)
     if isinstance(parts,tuple):
         # Apply numeric syntax to each side, without treating a space around ± as a thousands separator.

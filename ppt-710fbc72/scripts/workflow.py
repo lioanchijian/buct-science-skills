@@ -27,7 +27,8 @@ def identity(case,request,auto):
         files.extend(Path(r['file']) for r in pg.get('sources',[]))
         files.extend(Path(b['image']) for b in pg.get('blocks',[]) if b.get('image'))
         files.extend(Path(op['after']) for op in pg.get('ops',[]) if op.get('op')=='picture')
-    return dict(inputs={str(p.resolve()):sha(p) for p in set(files) if p.is_file()},
+    from order_check import sheet_hashes
+    return dict(inputs={str(p.resolve()):sha(p) for p in set(files) if p.is_file()},orders=sheet_hashes(case),
                 environment=budget.environment(),scripts={p.name:sha(p) for p in sorted(S.glob('*.py'))},choose=auto)
 
 
@@ -93,6 +94,18 @@ def run_stages(case,request,work,output,choose=False,resume=False,files=None,bud
     checkpoint('preflight')
     try:
         budget.remaining(reserve=3)
+        from order_check import check
+        raw=load(request)
+        chosen_request=request
+        if 'bind_original' in raw:
+            from brief import prepare
+            raw=prepare(case,raw,choose)
+            chosen_request=rundir/'resolved.json'
+            save(chosen_request,raw)
+            log['resolved_sha256']=sha(chosen_request)
+        if 'label_trials' in raw and not choose:
+            raise ValueError('Presentation order: label trials require --choose and an untouched initial position')
+        log['order']=check(case,raw)
         checkpoint('generate')
         if prior:
             version=work/prior
@@ -108,7 +121,7 @@ def run_stages(case,request,work,output,choose=False,resume=False,files=None,bud
                 save(updated/'audit.json',a)
                 version=updated
         else:
-            version=generate(case,request,rundir,choose,deadline-min(150,budget_s*.2))
+            version=generate(case,chosen_request,rundir,choose,deadline-min(150,budget_s*.2))
         checkpoint('native',version=version.relative_to(work).as_posix(),audit_sha256=sha(version/'audit.json'),
                    reused=bool(prior))
         budget.remaining(reserve=2)

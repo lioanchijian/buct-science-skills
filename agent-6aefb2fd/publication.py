@@ -81,6 +81,8 @@ def zh(c,m,profile):
     count=sum(s['summary']['n'] for s in series)
     nums='，'.join(f"{s['group']}（n={s['summary']['n']}，"+(
         f"柱高 {s['value']:.6g}" if kind=='bar' else f"中位数 {s['summary']['median']:.6g}")+'）' for s in series)
+    for k in ('x','y'):
+        if c.get(k+'scale')=='log':head+=k.upper()+' 轴采用以 10 为底的对数刻度。'
     return head+nums+f"。原始 {profile['n']} 行，纳入 {count} 行，排除 {profile['n']-count} 行。"+(
             '筛选依据为'+str(c['rule_ref']).rstrip('。.')+'。' if c.get('rule_ref') else '')
 
@@ -100,6 +102,10 @@ def publish(out,c,profile,marks,english):
 
 def validate_publication(out,c,m,profile):
     border(out/'figure.png')
+    if m['kind'] in ('line','scatter'):
+        axes={k:c.get(k+'scale','linear') for k in ('x','y')}
+        if m.get('axes')!=(axes if 'log' in axes.values() else 'linear'):
+            raise ValueError('coordinate scale differs from the work order')
     text=(out/'caption.txt').read_text(encoding='utf8')
     lang=c.get('caption_language','en')
     if text.splitlines()!=m.get('caption_lines') or lang!=m.get('caption_language'):

@@ -1,5 +1,16 @@
 # 科研汇总表逐格核账
 
+## R27 操作与验证
+
+按真实规则填写 decimal 和 embedded_units。复核原始表、规则及 batch 里的修复轨迹，抽查中心与半宽是否同时按倍率换算。只有快照时在结果中保留原件未核的说明。
+
+在有输入文件的工作目录中运行，脚本路径按安装位置调整。新建独立输出目录，仅按工单清单交付。
+
+```bash
+python3 -B table.py source.csv rules.json batch
+python3 -B verify.py batch source.csv rules.json
+```
+
 一份可由 Agent 调用、也可在本机直接运行的清洗工具。它将每个源测量格与规则、换算过程、最终去向关联。当前版本 2.6。原始输入保持只读，输出应指向新目录。使用 Python 3.9 以上的标准库，运行时无需联网。所有样例都是为测试编写的虚构数据。
 
 ## 先看一个比例换算
@@ -99,3 +110,7 @@ keep、duplicate、hold、conflict 四类动作互斥。问题按原因分别计
     python -B deliver.py /input/case.json /app/work/final.json /app/output --from /app/work/handoff FILE1 FILE2
 
 程序先在临时目录核对草稿、文件和工单中的约束，再按清单复制并写出 result.json。工作区内其余文件不会随同复制。交付后按最终相对路径重新打开报告和引用的图。
+
+## 共同倍率和带单位的缺失码
+
+在已有 dose 字典中声明 plusminus 为 center 并开启 repair.powers，可识别 (1.2 ± 0.1)×10⁻²，规范化为 0.012 和 0.001。映射到其他单位时，误差半宽仅乘换算倍率的绝对值。括号外的倍率会写入审计轨迹 shared_power10。ND mg/L 要求 ND 是声明过的编码、与单位之间有空白、后缀在 embedded_units 中且单位列相符。保留原始列及脚注，遇到矛盾先复核。

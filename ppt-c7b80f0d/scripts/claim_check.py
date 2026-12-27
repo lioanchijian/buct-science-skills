@@ -12,7 +12,7 @@ def normalized(text):
     return unicodedata.normalize("NFKC",str(text)).replace("−","-").replace("–"," ")
 
 
-def observations(text):
+def observations(text,positions=False):
     value_text=normalized(text)
     for hit in TOKEN.finditer(value_text):
         try:
@@ -22,7 +22,13 @@ def observations(text):
         relation={'≤':'<=','≥':'>='}.get(hit['cmp'],hit['cmp'] or '')
         suffix=hit['unit'].strip()
         unit=UNIT.match(value_text,hit.end()) if not suffix else None
-        yield (relation,value,suffix),hit[0].strip(),re.sub(r'\s','',unit[0]) if unit else ''
+        name=re.sub(r'\s','',unit[0]) if unit else ''
+        if not name and not suffix:
+            tail=value_text[hit.end():]
+            name=next((v for k,v in (('毫秒','ms'),('微秒','μs'),('秒','s'),('毫克','mg'),('微克','μg'),('克','g'))
+                       if tail.startswith(k) and not tail[len(k):].lstrip().startswith(('/','每'))),'')
+        row=((relation,value,suffix),hit[0].strip(),name)
+        yield row+(hit.start(),) if positions else row
 
 
 def numbers(text):
@@ -143,6 +149,66 @@ def display_text(pg):
     yield from walk(pg['shapes'])
 
 
+
+# A plain-text association must be local. Never assign the last group in
+# an arbitrary paragraph to every observation on the page.
+LINK=r'(?:\s*(?:[:=]|为|是|耗时|用时|测得|达到|约为|均值为)|\s+(?:took|was|is|measured|yielded|averaged|reached|weighed|weighs))?\s*'
+GROUP=re.compile(r'(?<![A-Za-z0-9_])((?:(?:group|arm|cohort|sample)\s+[A-Za-z][\w-]*|[A-Za-z][\w-]*\s+group|[\u4e00-\u9fffA-Za-z]{1,10}组))'+LINK+r'$',re.I)
+NAMED=re.compile(r'(?<![\w-])([a-z][\w-]{1,30})(?:\s+(?:took|was|were|is|are|yielded|averaged|measured|reached|weighed|weighs)|\s*[:=])\s*$',re.I)
+GENERIC={'result','value','mean','total','median','sd','se','duration','time','range','dose','mass','n','trial','p','rate','average','count','baseline','after','before','day',
+         'difference','interval','estimate','temperature','pressure','distance','volume','latency','speed',
+         'value','it','this','that','there','which','each','data','readings','minimum','maximum','sample'}
+
+def local_group(prefix,known=()):
+    tail=prefix[-120:]
+    # Match a verified group literally. Keep short Latin identifiers separate.
+    for group in known:
+        left=r'(?<![A-Za-z0-9_])' if group.isascii() else ''
+        if re.search(left+re.escape(group)+LINK+'$',tail,re.I):
+            return group
+    hit=GROUP.search(tail) or NAMED.search(tail)
+    if hit and hit[1].casefold() not in GENERIC:return hit[1].casefold()
+    return ''
+
+def group_index(sources):
+    verified={normalized(s['evidence_group']).strip().casefold() for s in sources
+              if s.get('quote_check')=='matched' and s.get('evidence_group')}
+    verified.discard('')
+    known=sorted(verified,key=lambda s:(-len(s),s))
+    index={}
+    for i,ref in enumerate(sources,1):
+        if ref.get('quote_check')!='matched':continue
+        quote=normalized(ref.get('quote',''))
+        explicit=normalized(ref.get('evidence_group','')).strip().casefold()
+        for key,token,unit,start in observations(quote,True):
+            group=explicit or local_group(quote[:start],known)
+            if not group:continue
+            bound=bind_unit(key,unit,header_unit(ref.get('evidence_unit')))
+            if bound is None:continue
+            key,unit=bound
+            index.setdefault(group,[]).append((i,key,unit))
+    return index
+
+def prose_links(text,groups):
+    if not groups:return {}
+    text=normalized(text)
+    ordered=sorted(groups,key=lambda s:(-len(s),s))
+    result={}
+    for key,token,unit,pos in observations(text,True):
+        group=local_group(text[:pos],ordered)
+        if group not in groups:continue
+        measure=quantity(key,unit)
+        matches=[i for i,k,u in groups[group] if (k==key and (not unit or u==unit)) or
+                 (measure is not None and measure==quantity(k,u))]
+        # Require evidence for a competing assignment. A novel value or
+        # a missing unit is already handled by the main number index.
+        peer=[g for g,items in groups.items() if g!=group and any(
+            (k==key and (not unit or u==unit)) or (measure is not None and quantity(k,u)==measure)
+            for _,k,u in items)]
+        if matches or peer:
+            result[pos]=dict(group=group,offset=pos,matching_sources=sorted(set(matches)),other_groups=sorted(peer))
+    return result
+
 def inspect_page(pg):
     mapping={}
     units={}
@@ -161,8 +227,10 @@ def inspect_page(pg):
     groups={i:normalized(s['evidence_group']).strip() for i,s in enumerate(pg['sources'],1)
             if s.get('evidence_group') and s.get('quote_check')=='matched'}
     entries={}
+    labels=group_index(pg['sources'])
     for target,text in display_text(pg):
-        for key,token,unit in observations(text):
+        links=prose_links(text,labels) if target not in positions else {}
+        for key,token,unit,offset in observations(text,True):
             found=mapping.get(key,{})
             state='check_context' if any(found.values()) else 'quote_token' if found else 'unlinked'
             record=entries.setdefault(key,dict(literal=token,where=[],source_numbers=list(found),state=state))
@@ -195,13 +263,21 @@ def inspect_page(pg):
                 if not linked&allowed:
                     record['state']='check_context'
                     record['group_review']='row_group_conflict'
+            if offset in links:
+                association=links[offset]
+                record.setdefault('prose_checks',[]).append(dict(where=target,**association))
+                if not association['matching_sources']:
+                    record['state']='check_context'
+                    record['group_review']='prose_group_conflict'
             if target not in record['where']: record['where'].append(target)
     return list(entries.values())
 
 
 def attach(pages):
+    from statement_check import review
     for pg in pages:
         pg['number_review']=inspect_page(pg)
+        pg['statement_review']=review(pg)
     rows=[row for page in pages for row in page['number_review']]
     return dict(total=len(rows),unlinked=sum(r['state']=='unlinked' for r in rows),
                 check_context=sum(r['state']=='check_context' for r in rows),

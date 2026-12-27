@@ -1,6 +1,17 @@
 # 可回查的科研图
 
-    python -B draw.py demo.csv demo.json demo-out
+## R27 操作与验证
+
+marks.json 的 axis_labels 保存轴标题、偏移和刻度。复核程序读取实际 SVG，依据绘图区、数值界限与变换重算位置。对数轴在可见整十次幂不足两个时改选范围内的刻度，保留对数变换。另看 PNG 和 PDF 的单位与可读性。柱图、箱图、直方图和热图沿用各自的检查。
+
+在有输入文件的工作目录中运行，脚本路径按安装位置调整。新建独立输出目录，仅按工单清单交付。
+
+```bash
+python3 -B draw.py source.csv plot.json figure
+python3 -B verify.py source.csv figure plot.json
+```
+
+python -B draw.py demo.csv demo.json demo-out
     python -B verify.py demo.csv demo-out
 
 预期示例为 PASS scatter 8 record links。查看 figure.png、figure.pdf、figure.svg 和 gray.png。marks.json 按系列链接记录、对应 x/y 和统计量；interval 按 Q1、中位数、Q3 给出三位置；ecdf 在最小值处增加零起点。rows.json 保留每行处理原因，manifest.json 给出摘要，caption.txt 给出基础图注。内置图种中，条形图按组给出均值/中位数/总和/计数与误差半宽，箱线图给出四分位、须界和离群行号，直方图给出共享分箱边与各组计数，热图给出成对完整观测数与相关系数矩阵；四者均逐组保留源行号和 id，marks.json 可复算，verify.py 独立重算统计量、分箱与相关系数并核对 SVG 中条形、中位线、阶梯和标注格的节点与颜色。仍不支持时间序列的季节分解、回归置信带或生存曲线；此类图按上文另写脚本。若配置了 mirror，draw.py 相对配置文件目录解析镜像路径；只传原表与输出目录运行 verify.py 时，会在原表目录、当前目录、输出目录及其父目录中寻找同一个镜像文件并列明检查，找不到即报错。保持所有文件相对路径，迁移到新环境时核对字体版本和 PDF。图注须补充本案出处、筛选与结论。 另导出 source_data.csv（源行号与绘图实际映射列，源行号默认命名为 source_row，遇同名原列就在前面补下划线），复核器按原表与保留行重建比对；marks.json 记录配色审计（正常、deuteranopia、protanopia 最小 RGB 距离与 L* 跨度），不达标即拒绝出图。
@@ -15,7 +26,7 @@ CSV 要有唯一表头，默认 UTF-8 兼容 BOM，encoding 和 delimiter 可改
 |---|---|
 | y、x | y 必填，x 用于双变量。填原表的真实列名 |
 | id、group、order | 原始编号、类别列和类别顺序。未设 id 时用本次逻辑行号。编号不参与数值转换 |
-| missing、limits | 按 x 或 y 指定额外缺失字符串及含端点上下界，null 表示无限制。空白和非有限值自动标记 |
+| missing、limits | 按 id、group、x 或 y 指定额外缺失字符串列表。limits 仅用于 x、y 的含端点上下界，null 表示无限制。空白和非有限值自动标记 |
 | dedup_exact | 默认 false，开启时只去掉字段完全相同的后续记录 |
 | xlabel、ylabel、title | 轴标需含实际单位，title 可省略 |
 | kind | scatter 关系图，line 有序折线，ecdf 累积分布，interval 中位数及四分位区间，bar 分组汇总条形，box 箱线，hist 直方图，heatmap 相关热图 |
@@ -53,3 +64,7 @@ CSV 要有唯一表头，默认 UTF-8 兼容 BOM，encoding 和 delimiter 可改
     python -B deliver.py /input/case.json /app/work/final.json /app/output --from /app/work/handoff FILE1 FILE2
 
 程序先在临时目录核对草稿、文件和工单中的约束，再按清单复制并写出 result.json。工作区内其余文件不会随同复制。交付后按最终相对路径重新打开报告和引用的图。
+
+## 对数坐标及身份字段
+
+散点和折线可独立指定 xscale 或 yscale 为 log，采用十进对数坐标，原始点、统计量、单位均保留原尺度。标记清单写入真实轴类型，复核器按轴类型将原值换算为成图位置。若给出非正有效值会停止，先查原始行。missing.id 与 missing.group 使用精确字符串列表，只对已声明字段生效。热图仍使用专用配置。

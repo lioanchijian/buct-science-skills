@@ -521,13 +521,25 @@ def review_print(page,bitmap,spans):
         plausible=[color for color,freq in samples.most_common() if freq>=6 and color!=fg]
         if bg==fg:plausible.append(bg)
         proof=None
+        ink_evidence=None
         if len(plausible)>1 and n>=42 and s.get('alpha',255)==255:
             proof=vector_backdrop(page,rect,bg,fg,samples,cache)
+            if not proof:
+                from ink_paper import uniform
+                backdrop=uniform(page,s,rect,bg,fg,cache,solid_rectangle)
+                if backdrop:
+                    lower,source=backdrop
+                    proof=[lower]
+                    ink_evidence=source
             if proof:plausible=proof
         ratios=[]
         for color in plausible:
             a,b=sorted([light(color),light(fg)])
             ratios.append(((b+.05)/(a+.05),color))
+        if ink_evidence is not None:
+            # Do not round a borderline ratio up before the independent handoff check.
+            result.setdefault('verified_ink_paper',[]).append(dict(
+                info,threshold=threshold,worst_ratio=min(ratios)[0],**ink_evidence))
         if proof and len(proof)==2:
             result.setdefault('verified_backdrops',[]).append(dict(info,threshold=threshold,
                 rule_rgb='#%02X%02X%02X'%proof[1],worst_ratio=round(min(ratios)[0],3)))

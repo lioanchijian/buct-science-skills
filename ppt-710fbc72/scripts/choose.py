@@ -74,6 +74,8 @@ def score(folder,proposals):
     if len(actual.slides)!=len(proposals) or len(pages)!=len(proposals):raise ValueError('incomplete result')
     if source['unmapped_objects'] or source['unassigned_pages'] or styles['changed_parts']:
         raise ValueError('source or style fidelity failure')
+    from reading_direction import printed
+    observed=printed(folder/'talk.pdf',actual,rendered,read(folder/'plan.json')) if ok else None
     summaries=[]
     for i,opt in enumerate(proposals):
         style=styles['pages'][i]
@@ -82,7 +84,7 @@ def score(folder,proposals):
         unread=proof.get('legibility',{})
         if not style['layout_matches'] or str(layouts(actual)[opt['layout']].part.partname)!=style['layout']:
             raise ValueError('candidate did not preserve assigned layout')
-        counts=dict(unmeasured=unread.get('unmeasured',0),
+        counts=dict(direction=observed[i]['issues'] if observed else 1,unmeasured=unread.get('unmeasured',0),
             scientific_review=sum(1 for n in p.get('number_review',[]) if n.get('state')!='quote_token'),
             missing_objects=sum(1 for c in proof.get('object_checks',[]) if c.get('found') is not True),
 
@@ -92,7 +94,7 @@ def score(folder,proposals):
             alerts=sum(len(row['alerts']) for row in style['shapes']),
             geometry=len(p['geometry']),low_contrast=len(unread.get('low_contrast',[])),
             mixed=len(unread.get('mixed_background',[])),issues=len(p['issues']))
-        hard=sum(counts[k] for k in ('render_missing','lost','unresolved','outside','layout_wrong','collisions','unmeasured','scientific_review','missing_objects','low_contrast','mixed'))
+        hard=sum(counts[k] for k in ('direction','render_missing','lost','unresolved','outside','layout_wrong','collisions','unmeasured','scientific_review','missing_objects','low_contrast','mixed'))
         rank=[hard,sum(counts.values()),opt['fit_cost'],opt['layout']]
         summaries.append(dict(page=i+1,layout=opt['layout'],rank=rank,checks=counts,
                               science_sha256=content_key(p,source,i+1),min_pt=proof.get('min_pt'),png_sha256=proof.get('sha256')))
@@ -104,15 +106,29 @@ def choose(case,request,work,deadline=None):
     work=Path(work)
     work.mkdir(exist_ok=False,parents=True)
     plan=read(request)
+    if plan.get('label_trials'):
+        from order_check import check
+        check(case,plan)
     scan=work/'scan.json'
     suggest(plan['start'],plan['template'],scan,case,request=plan)
     rows=read(scan)['source']
     candidates=[]
-    for row in rows:
+    manual=[]
+    reusable=[]
+    for pg,row in zip(plan['pages'],rows):
         choices=[o for o in row['candidates'] if not o['unassigned'] and not o.get('native_review')]
         if not choices:
-            raise ValueError('No feasible automatic layout on page '+str(row['old_page'])+'. Keep scan.json and map manually.')
+            manual.append(dict(page=row['old_page'],options=[dict(layout=o['layout'],
+                unassigned=o['unassigned'],objects=o.get('native_review',[])) for o in row['candidates']]))
+        else:
+            reusable.append(dict(page=row['old_page'],proposed=bind_page(pg,row,choices[0])))
         candidates.append(choices)
+    if manual:
+        write(work/'manual-mapping.json',dict(start_sha256=read(scan)['start_sha256'],
+              target_sha256=read(scan)['target_sha256'],needs_mapping=manual,
+              provisional_only=reusable,rendered=False))
+        raise ValueError('No feasible automatic layout on page '+', '.join(str(v['page']) for v in manual)+
+                         '. Keep scan.json and manual-mapping.json. Check every provisional slot before rendering.')
     history=[]
     trials=[]
     for k in range(max(len(a) for a in candidates)):
@@ -159,6 +175,10 @@ def choose(case,request,work,deadline=None):
     else:
         version=work/trials[best[0]][0]['path']/'version'
         delivered=selected
+    if plan.get('label_trials'):
+        from label_trials import retry
+        version,delivered,steps=retry(case,work,version,delivered,deadline,max(row['elapsed_s'] for row in history),score)
+        write(work/'label-trials.json',steps)
     write(work/'selection.json',dict(phase='selected',trials=history,preferred=selected,combination=check,
           version=version.relative_to(work).as_posix(),chosen=delivered))
     return version

@@ -65,3 +65,31 @@
 仅适用独占页面内容槽的单系列簇状柱形图，已有线性趋势线、自动方程和 R²，且无手动布局。块使用 retain_native，并指定 equation_corner 和非空 equation_reason。上升趋势优先试 upper_left，下降趋势优先试 upper_right，实际页面检查决定是否接受。方程的斜率、截距、R²、系列和工作簿保持不变。移动柱形标签仍须另行授权。
 
 PowerPoint 按原生图表坐标渲染。LibreOffice 可能忽略 PPTX 的方程坐标。程序保留直接导入的 native-import.pdf，再将同一位置写入原生 ODP 图表，检查只有指定方程的 x、y 坐标改变，并核对实际导出的 PDF。print-layout.odp 是本地辅助文件，交付目录只放工单允许的文件。若要求直接在 LibreOffice 打开 PPTX 保持同样位置，应复测直接导入稿并说明差异，不能以 ODP 结果替代。
+
+## 精简请求
+
+在原始工单已指定原稿及目标模板路径或摘要时，逐页等序换版可以省略手抄对象清单。已有审核摘要请保留，任一版本不符都会中止。若工单未绑定文件，先 scan 并明确写入 start_sha256、target_sha256。以下为字段示例，来源引用与数字须换成本次原文。
+
+```json
+{
+  "bind_original":true,"case_id":"example","start":"old.pptx","template":"new.pptx",
+  "audience":"材料组","budget_s":90,"changes":["按会议版式等序迁移"],
+  "pages":[{"page":1,"role":"结果","seconds":55,"claim":"两次观测仅代表本批样品",
+    "sources":[{"file":"notes.txt","loc":"line 1","quote":"两次观测仅代表本批样品","supports":"范围"}],
+    "uncertainty":["没有独立重复"]}]
+}
+```
+
+运行 `python3 -B scripts/workflow.py case.json request.json work output --choose`。页面有图片时增加 captions，例如 `{"1.4":"图 1b 取样位置示意，无物理标尺"}`，键为原页号和对象 id。勿编造图注。可写入逐页 layout，原工单的 layouts 和 required_layouts 也必须相容。布局索引从 0 开始，页号从 1 开始。核对 run 目录的 resolved.json、layout/selection.json、原生稿及真实导出件。组合对象、非标准标题、改写备注、重新编排或无合适槽位时回到完整映射。
+
+## 按需试排
+
+仅在工单的 allow_label_layout 列出原生图表引用时使用。每份含此字段的原始工单都必须授权同一对象。引用写成原页号和对象 id，例如 1.3。该图表在迁移计划中必须仅出现一次并保留原生格式。允许使用已绑定原件的精简请求。
+
+在请求顶层加以下字段。命令末尾加 --choose。请勿预先设置同一对象的 label_position 或方程位置。
+
+~~~json
+{"label_trials":{"1.3":["INSIDE_BASE","CENTER","INSIDE_END"]}}
+~~~
+
+每个对象最多给出三个不同位置。可选值还有 OUTSIDE_END。程序先渲染原版，只有 PDF 线条穿过能唯一对应原生数值的字符才试排。查看 layout/label-trials.json 中的 unchanged、accepted、rejected 或 deferred，并复查 PDF。没有通过检查的候选时保留原稿和风险记录。位置约束不会授权更改趋势线、数值、嵌入工作簿或方程。

@@ -1,4 +1,4 @@
-"""Read real SVG marks in page coordinates. Only for draw.py's linear axes."""
+"""Read real SVG marks in page coordinates. Check the scale transform as well as the source data."""
 from xml.etree import ElementTree as ET
 import math
 import re
@@ -26,7 +26,7 @@ def close(actual, expected):
                 f"displaced point {i}")
 
 
-def review(path, marks):
+def review(path, marks, config=None):
     root=ET.parse(path).getroot()
     require(root.tag==SVG+"svg", "document")
     ids=[e for e in root.iter() if e.get("id")]
@@ -78,8 +78,66 @@ def review(path, marks):
     top,bottom=min(v[2] for v in window),max(v[2] for v in window)
     x0,x1=marks["xlim"]
     y0,y1=marks["ylim"]
-    require(marks["axes"]=="linear" and left<right and top<bottom and x0<x1 and y0<y1,"axis bounds")
+    scales=marks['axes']
+    if scales=='linear':scales={'x':'linear','y':'linear'}
+    require(isinstance(scales,dict) and set(scales)=={'x','y'} and
+            all(v in ('log','linear') for v in scales.values()),'scale declaration')
+    def scaled(k,v):
+        if scales[k]=='linear':return v
+        require(v>0,'logarithmic value')
+        return math.log10(v)
+    x0,x1=scaled('x',x0),scaled('x',x1)
+    y0,y1=scaled('y',y0),scaled('y',y1)
+    require(left<right and top<bottom and x0<x1 and y0<y1,"axis bounds")
     kind=marks["kind"]
+    # Bind each visible value to its own axis, tick anchor and label position.
+    evidence=marks.get('axis_labels')
+    require(isinstance(evidence,dict) and set(evidence)=={'x','y'},'missing axis evidence')
+    if config is not None:
+        from publication import axis_label
+        ylab=axis_label(config)
+        titles={'x':ylab if kind in ('ecdf','interval') else config['xlabel'],
+                'y':config.get('probability_label','Cumulative fraction') if kind=='ecdf' else '' if kind=='interval' else ylab}
+        require(all(evidence[k]['title']==titles[k] and scales[k]==config.get(k+'scale','linear')
+                    for k in 'xy'),'axis titles or scales differ from plan')
+    def text_value(element):
+        visible(element)
+        fixed_geometry(parents[element])
+        style=element.get('style','').lower().replace(' ','')
+        require('transform:' not in style and 'fill:none' not in style and element.get('fill')!='none',
+                'hidden or displaced label')
+        return ''.join(element.itertext()).strip()
+    def anchor(element):
+        tr=element.get('transform','').strip()
+        require(not tr or re.fullmatch(r'rotate\([-+]?0(?:\.0+)?(?:[ ,]+('+NUMBER+')[ ,]+('+NUMBER+r'))?\)',tr),
+                'unexpected tick rotation or translation')
+        return float(element.get('x','nan')),float(element.get('y','nan'))
+    for k,lo,hi,start,end in [('x',x0,x1,left,right),('y',y0,y1,bottom,top)]:
+        spec=evidence[k]
+        ticks=[node for name,node in nodes.items() if name.startswith(k+'tick_') and list(node.iter(SVG+'text'))]
+        values=spec['values']
+        require(len(ticks)==len(values)==len(spec['labels']) and
+                len(ticks)>=(1 if k=='y' and kind=='interval' else 2),k+' tick count')
+        owner=parents[ticks[0]]
+        require(owner.get('id','').startswith('matplotlib.axis_') and all(parents[t] is owner for t in ticks),
+                'tick axis ownership')
+        other=[text_value(n) for item in owner if not item.get('id','').startswith(k+'tick_') for n in item.iter(SVG+'text')]
+        wanted=[v.strip() for v in spec['title'].splitlines()+[spec['offset']] if v.strip()]
+        require(other==wanted,k+' axis title, unit or offset')
+        for tick,value,expected in zip(ticks,values,spec['labels']):
+            labels=list(tick.iter(SVG+'text'))
+            uses=list(tick.iter(SVG+'use'))
+            require(len(labels)==1 and len(uses)==1 and text_value(labels[0])==expected.strip(),k+' tick label')
+            fixed_geometry(uses[0])
+            x,y=anchor(uses[0])
+            tx,ty=anchor(labels[0])
+            pos=start+(end-start)*(scaled(k,value)-lo)/(hi-lo)
+            if k=='x':
+                require(abs(x-pos)<.001 and abs(y-bottom)<.001 and abs(tx-x)<.01 and 5<ty-y<20,
+                        'displaced x tick or label')
+            else:
+                require(abs(y-pos)<.001 and abs(x-left)<.001 and 3<x-tx<12 and abs(ty-y)<6,
+                        'displaced y tick or label')
     legend=nodes.get('legend_1')
     if marks.get('legend_expected') or legend is not None:
         require(legend is not None,'missing legend')
@@ -93,6 +151,7 @@ def review(path, marks):
             colors=[stroke(item) for item in h.iter() if stroke(item)]
             require(colors and all(v==s['color'].lower() for v in colors),'legend stroke does not match series')
     def project(x,y):
+        x,y=scaled('x',x),scaled('y',y)
         return left+(x-x0)*(right-left)/(x1-x0),bottom-(y-y0)*(bottom-top)/(y1-y0)
     def uses(g):
         return [(float(e.get("x")),float(e.get("y"))) for e in g.iter(SVG+"use")]

@@ -154,7 +154,7 @@ def check(src, out, config=None):
         charts.verify_simple(actual, pts, c)
         charts.review_svg(out / "figure.svg", actual)
     else:
-        review(out/"figure.svg",actual)
+        review(out/"figure.svg",actual,c)
     physical_outputs(out,rows,meta,c,config,pts)
     print("PASS", kind, len(used), "record links")
 

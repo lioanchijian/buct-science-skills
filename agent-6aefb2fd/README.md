@@ -1,6 +1,17 @@
 # 可恢复的分析流程
 
-    python -B pipeline.py demo.csv demo.json trial
+## R27 操作与验证
+
+在 welch.independent_units 中写明设计依据。unit_id 可用单列或复合列，记录行号不能覆盖计划里的实验单位。两处 missing_ids 合并核查。遇到 design_issues、conflicts 或 missing，检查设计和原始记录后用新目录重跑。保留已生成的图件和描述统计，核实配对或聚类设计所需的方法。图表刻度和单位与原始配置互查。
+
+在有输入文件的工作目录中运行，脚本路径按安装位置调整。新建独立输出目录，仅按工单清单交付。
+
+```bash
+python3 -B pipeline.py source.csv plan.json run
+python3 -B verify.py run source.csv plan.json
+```
+
+python -B pipeline.py demo.csv demo.json trial
     python -B verify.py trial demo.csv demo.json
     python -B verify.py trial
     python -B pipeline.py demo.csv demo.json trial
@@ -21,7 +32,7 @@ CSV 要有唯一表头，默认 UTF-8 兼容 BOM，encoding 和 delimiter 可改
 |---|---|
 | y、x | y 必填，x 用于双变量。填原表的真实列名 |
 | id、group、order | 原始编号、类别列和类别顺序。未设 id 时用本次逻辑行号。编号不参与数值转换 |
-| missing、limits | 按 x 或 y 指定额外缺失字符串及含端点上下界，null 表示无限制。空白和非有限值自动标记 |
+| missing、limits | 按 id、group、x 或 y 指定额外缺失字符串列表。limits 仅用于 x、y 的含端点上下界，null 表示无限制。空白和非有限值自动标记 |
 | dedup_exact | 默认 false，开启时只去掉字段完全相同的后续记录 |
 | xlabel、ylabel、title | 轴标需含实际单位，title 可省略 |
 | kind | scatter 关系图，line 有序折线，ecdf 累积分布，interval 中位数及四分位区间，bar 分组汇总条形，box 箱线，hist 直方图 |
@@ -91,3 +102,7 @@ report_language 默认为 en。模板在报告标题下加入一段说明，保�
     python -B deliver.py /input/case.json /app/work/final.json /app/output --from /app/work/handoff FILE1 FILE2
 
 程序先在临时目录核对草稿、文件和工单中的约束，再按清单复制并写出 result.json。工作区内其余文件不会随同复制。交付后按最终相对路径重新打开报告和引用的图。
+
+## 独立对象复核
+
+welch.independent_units 给出设计依据，welch.unit_id 可写字段名，也可写由批次和受试者编号组成的字段列表。只有当编号在不同批次确实独立时才这样做。welch.missing_ids 指定缺失码列表。检查对指定两组最终纳入行生效。05_report/evidence.json 的 unit_review 列出样本行数、不同对象数、缺失行及重复对象对应的行号。冲突时报告仍可读，模板结论和独立检验被暂停，最终复核以非零状态退出。修订配置后使用新目录。

@@ -1,5 +1,16 @@
 # 系列图操作台
 
+## R27 操作与验证
+
+在 Linux 预检 CairoSVG 和字体。声明连接后，比较有无箭头时的像素，沿变换后的最后一段检查前后宽度、双侧覆盖和朝向。适用范围是已声明的直线与绝对折线及常见实心箭头。复杂符号和极小尺寸需要放大复核。不可为消除警告更改科研关系。
+
+在有输入文件的工作目录中运行，脚本路径按安装位置调整。新建独立输出目录，仅按工单清单交付。
+
+```bash
+python3 -B series.py panel.svg
+python3 -B series.py plan.json build
+```
+
 Python 3.8+。SVG 装配只用标准库。配置 png_width 时需已安装 Inkscape 或 CairoSVG。内嵌位图只支持 PNG/JPEG。脚本按本地可信静态 SVG 设计，请先去除活动内容、外链和外部样式，图标 CSS 展开成属性。不会解释复杂 CSS、自动识别科学阶段、自动生图或推断图稿中任意区域的边界。
 
 在包目录执行以下命令。示例目录必须是尚不存在的新路径。没有渲染器时第一行附加 --svg-only，只验证 SVG。测试图为自建空胶囊和载荷胶囊的横排与竖排图。
@@ -52,3 +63,7 @@ Python 3.8+。SVG 装配只用标准库。配置 png_width 时需已安装 Inksc
     python -B deliver.py /input/case.json draft.json /app/output panel.svg panel.png kit.json assets/A.svg audit.json --from /app/work/handoff
 
 用 `--from` 时，附件逐个写相对路径，目录与文件名以案例为准。`result.json` 由工具生成，不列入附件参数。工作目录与交付目录必须分开，交付目录应为空或尚未创建。工具检查 `allowed_files` 和 `required_files` 中的文件规则，`*` 仅匹配一层，`**` 可跨层。无关草稿和内部审计留在工作区。省略 `--from` 可在已放好附件的目录原地检查。
+
+## 箭身与箭头的独立核对
+
+有明确 relations 时，核对方向、画布范围和两端到槽位的距离。默认允许各端离对应槽位边界最多该槽短边的 65%，长引线需另给 max_gap。临时移除末端标记，再移除整条连接，分别比较白底合成像素。检查只改变临时副本。审计记录包含 endpoint_gaps、shaft_pixels 和 tip_pixels。像素可见不能证明科学方向完全正确，仍须对照原始关系表。

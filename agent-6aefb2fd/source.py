@@ -214,8 +214,24 @@ def check_source_data(path, rows, indices, fields):
         raise ValueError("source data export differs from input rows")
 
 
+def validate_axes(c):
+    kind=c.get('kind','scatter' if c.get('x') else 'interval')
+    if any(k in c for k in ('scale','x_scale','y_scale','logx','logy','log_scale')):
+        raise ValueError('Use xscale or yscale explicitly. Valid values are linear and log')
+    for k in ('x','y'):
+        scale=c.get(k+'scale','linear')
+        if scale not in ('linear','log') or (scale=='log' and kind not in ('line','scatter')):
+            raise ValueError('Only scatter and line support base-10 log axes')
+    if kind!='heatmap':
+        missing=c.get('missing',{})
+        if not isinstance(missing,dict) or any(k not in ('x','y','id','group') or not c.get(k)
+                or not isinstance(v,list) or any(not isinstance(s,str) for s in v) for k,v in missing.items()):
+            raise ValueError('Map missing tokens to active x, y, group or id fields as string lists')
+
+
 def prepare(rows, c):
     """Keep duplicates unless the work order specifies exact-row deduplication."""
+    validate_axes(c)
     fields = [k for k in ("x", "y") if c.get(k)]
     if "y" not in fields:
         raise ValueError("set y")
@@ -232,9 +248,11 @@ def prepare(rows, c):
         coord = dict(index=i, id=cell(r[c["id"]]) if c.get("id") else str(i))
         group = cell(r[c["group"]]) if c.get("group") else "All"
         reasons = []
+        if group.strip() in c.get('missing',{}).get('group',[]):
+            group=''
         if not group.strip():
             reasons.append("missing group")
-        if not coord["id"].strip():
+        if not coord["id"].strip() or coord["id"].strip() in c.get('missing',{}).get('id',[]):
             reasons.append("missing id")
         p = dict(coord, group=group)
         for key in fields:
@@ -257,6 +275,9 @@ def prepare(rows, c):
         if prior != i and c.get("dedup_exact", False):
             reasons.append("exact duplicate")
         if not reasons:
+            for axis in fields:
+                if c.get(axis+'scale')=='log' and p[axis]<=0:
+                    raise ValueError('Log axis needs positive values. Check '+axis+' at source row '+str(i))
             good.append(p)
         log.append(
             dict(

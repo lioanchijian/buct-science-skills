@@ -1,4 +1,4 @@
-"""Validated publication graphics. Use linear scales; never discard a mark silently."""
+"""Validated publication graphics. Use audited linear or log axes; never discard a mark silently."""
 import csv, sys, json, warnings, platform
 from pathlib import Path
 from statistics import median, mean, stdev, quantiles
@@ -45,6 +45,38 @@ def stats(g):
     )
 
 
+def prepare_log_ticks(ax,scales):
+    # Default minor log labels can be split into math glyphs, or disappear between decades.
+    from matplotlib.ticker import FixedLocator, MaxNLocator, NullFormatter
+    for k,mode in scales.items():
+        if mode!='log':continue
+        axis=getattr(ax,k+'axis')
+        lo,hi=sorted(axis.get_view_interval())
+        locs=[v for v in axis.get_majorticklocs() if lo<=v<=hi]
+        if len(locs)<2:
+            # Select readable numbers inside this range. The transform remains logarithmic.
+            locs=[v for v in MaxNLocator(nbins=4).tick_values(lo,hi) if lo<=v<=hi and v>0]
+            if len(locs)<2:raise ValueError('Insufficient distinct log ticks, rescale the measurement unit')
+            axis.set_major_locator(FixedLocator(locs))
+        axis.set_minor_formatter(NullFormatter())
+
+
+def axis_evidence(ax):
+    # Read the formatter and freeze the chosen major locations before switching backends.
+    from matplotlib.ticker import FixedLocator
+    result={}
+    for name,axis in [('x',ax.xaxis),('y',ax.yaxis)]:
+        lo,hi=sorted(axis.get_view_interval())
+        locs=[float(v) for v in axis.get_majorticklocs() if lo<=v<=hi]
+        axis.set_major_locator(FixedLocator(locs))
+        labels=axis.get_major_formatter().format_ticks(locs)
+        if not locs or len(labels)!=len(locs) or len(set(labels))!=len(locs) or not all(labels):
+            raise ValueError('Axis labels absent or ambiguous, adjust measurement units')
+        result[name]=dict(title=axis.get_label_text(),values=locs,labels=list(labels),
+                          offset=axis.get_major_formatter().get_offset())
+    return result
+
+
 def render(points, c, out, profile=None):
     kind = c.get("kind", "scatter" if c.get("x") else "interval")
     if kind not in ["scatter", "line", "ecdf", "interval", *charts.SIMPLE]:
@@ -78,6 +110,14 @@ def render(points, c, out, profile=None):
     )
     fig, ax = plt.subplots(figsize=(width / 25.4, height / 25.4), dpi=dpi, constrained_layout=True)
     ax.patch.set_gid("plot-window")
+    scales={k:c.get(k+'scale','linear') for k in ('x','y')}
+    for k,scale in scales.items():
+        if scale=='log':
+            getattr(ax,'set_'+k+'scale')('log',base=10)
+            axis=getattr(ax,k+'axis')
+            # Numeric tick strings remain normal editable SVG text.
+            from matplotlib.ticker import FuncFormatter
+            axis.set_major_formatter(FuncFormatter(lambda val,_:format(val,'.8g')))
     ax.set_axisbelow(True)
     ax.grid(axis="x" if kind == "interval" else "y", color="#dbe1e5", lw=0.55)
     ax.tick_params(length=3, pad=4)
@@ -166,9 +206,12 @@ def render(points, c, out, profile=None):
                 ncol=min(3 if width>=132 else 2, len(groups)),
             )
     ax.margins(x=0.07)
+    prepare_log_ticks(ax,scales)
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message="Glyph .* missing.*")
         warnings.filterwarnings("error", message=".*constrained_layout.*")
+        fig.canvas.draw()
+        measured_axes=axis_evidence(ax)
         fig.canvas.draw()
         renderer = fig.canvas.get_renderer()
         for axis in [ax.xaxis, ax.yaxis]:
@@ -214,8 +257,8 @@ def render(points, c, out, profile=None):
             pixels=pixels,
             size_mm=[width, height],
             font=font,
-            axes="linear",
-            xlim=list(ax.get_xlim()), ylim=list(ax.get_ylim()),
+            axes="linear" if "log" not in scales.values() else scales,
+            xlim=list(ax.get_xlim()), ylim=list(ax.get_ylim()),axis_labels=measured_axes,
             palette=charts.check_palette([s["color"] for s in mappings]),
             python=platform.python_version(),
             matplotlib=mpl.__version__,
@@ -240,6 +283,8 @@ def render(points, c, out, profile=None):
                     f"{overlap['shared_between_groups']} positions combine different groups.")
     if profile:
         caption += f" Source {profile['source']}. Included {len(points)} of {profile['n']} records, excluded {profile['n']-len(points)}."
+    for k,mode in scales.items():
+        if mode=='log':caption+=' '+k.upper()+' axis uses a base-10 logarithmic scale.'
     if c.get("rule_ref"):
         caption += " Selection rules follow " + c["rule_ref"].rstrip(".。") + "."
     caption += " Group medians in the displayed response units are "+", ".join(
@@ -250,6 +295,8 @@ def render(points, c, out, profile=None):
 
 def run(src, config, out):
     c = json.loads(config.read_text(encoding="utf-8-sig"))
+    from source import validate_axes
+    validate_axes(c)
     rows, meta = read(src, c)
     if c.get("expected_rows") is not None and len(rows)!=c["expected_rows"]:
         raise ValueError("unexpected input size")

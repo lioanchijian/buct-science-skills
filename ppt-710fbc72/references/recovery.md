@@ -87,3 +87,9 @@ python3 -B "$S/migrate.py" apply migration-plan.json v1 --case /input/case.json
 CSV 或 TSV 使用表头计为第 1 行的行号和列名，或单元格地址如 B2。可加 group、column、unit 消歧。文本使用 line 1，JSON 使用 JSON Pointer，PDF 使用页码与原始坐标矩形。未知位置须人工复核。数值相同仍需核对单位、对应组和文献含义。简单公制换算与表头、坐标轴单位会进入数字审核。核查导出 PDF 的 object_checks、missing_text_candidates 和 legibility，再查看每页的轴标题、图例、数据标签与页脚。缺少渲染时保持 partial。
 
 未锁定版式时按候选 assignment 和 fit_cost 复核对象槽位。独立箭头、连接线和含趋势线的原生图表可用 retain_native=true，相关端点须一起迁移。仅在工单允许时为页面填写 center_reason，或给图表块指定 label_position 与 reason。默认保留目标占位区和原标签位置。
+
+## 检查对比度与遮挡
+
+放大查看实际导出的 PDF，核对小数点、单位、表头以及趋势线附近的标签。legibility 中的 verified_ink_paper 记录字形外接框、底色、有效像素及对比度保守下界。只有绘制顺序、背景覆盖和二次渲染都支持单一底色时，才使用这一证据排除文字边缘抗锯齿造成的误报。
+
+普通文字最低对比度为 4.5，大字为 3。低于门槛、图层遮挡、线条穿字或无法确定背景时，保留复核提示，注明页码和对象。未得到修改权限时不要改色或移动对象。

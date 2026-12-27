@@ -133,6 +133,51 @@ def check_model(job,rows,fields,alpha=.05):
         t,p=stats.ttest_ind(a-offset,b-offset,equal_var=kind=='pooled t')
         close(model['stat'],t)
         close(model['p'],p)
+    elif kind=='Wilcoxon signed-rank':
+        from collections import Counter
+        key=spec['pair']
+        require([r[key] for r in groups[0]]==[r[key] for r in groups[1]],'pair IDs')
+        d=samples[0]-samples[1]
+        require(model['order']==spec['order'] and model['n_pairs']==len(d),'pair direction or denominator')
+        counts=Counter(abs(x) for x in d if x)
+        ranks={}
+        n=0
+        for x in sorted(counts):
+            ranks[x]=2*n+counts[x]+1
+            n+=counts[x]
+        pos=sum(ranks[x] for x in d if x>0)
+        neg=sum(ranks[-x] for x in d if x<0)
+        close(model['stat'],min(pos,neg)/2)
+        meta=model['signed_rank']
+        require(model['zeros_dropped']==len(d)-n and meta['nonzero']==n and
+                meta['tied_excess']==n-len(counts),'rank denominator or ties')
+        if n<=64:
+            # Independent grouped convolution over positive/negative signs, including multiplicity.
+            sums={0:1}
+            for x,m in counts.items():
+                following=Counter()
+                for k in range(m+1):
+                    offset=(2*k-m)*ranks[x]
+                    weight=math.comb(m,k)
+                    for value,mass in sums.items():following[value+offset]+=mass*weight
+                sums=following
+            p=sum(mass for value,mass in sums.items() if abs(value)>=abs(pos-neg))/(2**n)
+            method='exact_signed_ranks'
+        elif len(counts)==1:
+            p=stats.binomtest(int(np.sum(d>0)),n,.5).pvalue
+            method='exact_equal_ranks'
+        else:
+            scale=math.sqrt(sum(counts[x]*v*v for x,v in ranks.items()))
+            p=2*stats.norm.sf(abs(pos-neg)/scale)
+            method='normal_tie_corrected'
+        require(meta['method']==method and meta['alternative']=='two-sided','signed-rank calibration')
+        close(model['p'],p)
+        if len(d)<=500:
+            close(model['estimate'],statistics.median((x+y)/2 for i,x in enumerate(d) for y in d[i:]))
+        check=model['sign_test']
+        require(check['n']==n and check['positive']==int(np.sum(d>0)) and check['negative']==int(np.sum(d<0)),
+                'sign test denominator')
+        close(check['p'],stats.binomtest(check['positive'],n,.5).pvalue)
     elif kind=='paired t':
         a,b=samples
         key=spec['pair']

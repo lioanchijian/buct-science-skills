@@ -144,7 +144,7 @@ def edge(ob,box,role,width,height,title=None):
     if kind=='image':
         if min(w,h,w/ob['aspect'],h*ob['aspect'])<18:return None,'image would be too small'
     elif kind=='text':
-        size=capacity(ob['lines'] or [''],w,h)
+        size=capacity(ob['lines'] or [''],h,w) if ob.get('vertical') else capacity(ob['lines'] or [''],w,h)
         if size<max(16,ob.get('min_pt',0)):return None,'text below readable size'
         penalty=max(0,21-size)*4
     elif kind=='table':
@@ -171,9 +171,13 @@ def rank(layout,objects,width,height,title=False):
     title_bad=bool(title and (not title_box or None in title_box or min(title_box)<-.5 or
                  title_box[2]<=0 or title_box[3]<=0 or title_box[0]+title_box[2]>width+.5 or
                  title_box[1]+title_box[3]>height+.5))
-    pairs=[[edge(ob,slots[k],layout['roles'][k],width,height,title_box if title else None)
-            if 'fixed' not in ob or ob['fixed']==k else (None,'preassigned slot')
-            for k in keys] for ob in objects]
+    def position(ob,k):
+        if 'fixed' in ob and ob['fixed']!=k:return None,'preassigned slot'
+        axis=layout.get('directions',{}).get(k,'horizontal')
+        if ob['role']=='text' and (axis not in ('horizontal','vertical') or ob.get('direction') and axis!=ob['direction']):
+            return None,'incompatible text direction'
+        return edge(dict(ob,vertical=(axis=='vertical')),slots[k],layout['roles'][k],width,height,title_box if title else None)
+    pairs=[[position(ob,k) for k in keys] for ob in objects]
     chosen,_,nodes=solve([[term[0] for term in row] for row in pairs],conflicts)
     assign=[];missing=[];sumcost=0
     for i,(ob,j) in enumerate(zip(objects,chosen)):
@@ -185,6 +189,9 @@ def rank(layout,objects,width,height,title=False):
         sumcost+=val
         assign.append(dict(ref=ob['ref'],shape=ob['shape'],slot=keys[j],role=ob['role'],cost=val/1000,**measure))
     if title_bad:missing.append(dict(role='title',reasons=['no usable title slot']))
+    if title and not title_bad and (layout.get('title_direction','horizontal') not in ('horizontal','vertical') or
+                        layout.get('expected_title_direction') and layout.get('title_direction')!=layout['expected_title_direction']):
+        missing.append(dict(role='title',reasons=['incompatible title direction']))
     fit=round(sumcost/1000+25*(len(keys)-len(assign)),3)
     return dict(layout,fit_cost=fit,assignment=assign,unassigned=missing,unassigned_count=len(missing),
                 slot_conflicts=[[keys[a],keys[b]] for a,b in conflicts],assignment_nodes=nodes)

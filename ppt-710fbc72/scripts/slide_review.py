@@ -115,6 +115,12 @@ def summary(plan,pages,audit,folder):
         if render['state']!='exported' or render.get('missing_text_candidates'):
             issues.append('Check PDF against slide')
         for label,values in render.get('legibility',{}).items():
+            if label=='verified_ink_paper' and isinstance(values,list) and all(
+                    isinstance(v,dict) and v.get('threshold') in (3,4.5) and
+                    isinstance(v.get('worst_ratio'),(int,float)) and v['threshold']<=v['worst_ratio']<=21 and
+                    v.get('ink_pixels',0)>=3 and v.get('background_pixels',0)>0 and
+                    v.get('paint_rgb') and v.get('ink_pt') for v in values):
+                continue
             if label in ('verified_backdrops','verified_edges') and all(v['worst_ratio']>=v['threshold'] for v in values):
                 continue
             if label!='checked' and values:

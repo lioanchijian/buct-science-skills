@@ -147,12 +147,13 @@ def patch_slide(sl,op):
         raise ValueError('Check target id and give edit reason')
     before=view(target)
     kind=op['op']
+    ledger=None
     if kind in ('text','cell') and not all(isinstance(op[k],str) for k in ('before','after')):
         raise ValueError('Text and cell edits require text strings')
     if kind=='text':
         if not target.has_text_frame: raise ValueError('Expected text shape')
         replace_text(target.text_frame,op)
-    elif kind=='cell':
+    elif kind in ('cell','cell_fill'):
         rc=op.get('cell')
         if (not target.has_table or not isinstance(rc,(list,tuple)) or len(rc)!=2
                 or any(type(x) is not int or x<0 or x>=n for x,n in zip(rc,(len(target.table.rows),len(target.table.columns))))):
@@ -160,12 +161,32 @@ def patch_slide(sl,op):
         cell=target.table.cell(*op['cell'])
         if cell.is_spanned:
             raise ValueError('Edit the merge origin')
+        if kind=='cell_fill':
+            from pptx.dml.color import RGBColor
+            if not isinstance(op['before'],str) or not op['before'].strip() or cell.text!=op['before']:
+                raise ValueError('Table cell text differs from approved fill target')
+            if not isinstance(op['after'],str) or not re.fullmatch(r'#[0-9A-Fa-f]{6}',op['after']):
+                raise ValueError('Supply a six-digit RGB cell fill')
+            prop=cell._tc.find(qn('a:tcPr'))
+            prior=[] if prop is None else [n for n in prop if n.tag.rsplit('}',1)[-1].endswith('Fill')]
+            if len(prior)>1 or any(n.tag!=qn('a:solidFill') for n in prior):
+                raise ValueError('Preserve complex cell fills for manual editing')
+            old=ET.tostring(prior[0],method='c14n').decode() if prior else 'inherited'
+            new=op['after'][1:].upper()
+            cell.fill.solid()
+            cell.fill.fore_color.rgb=RGBColor.from_string(new)
+            color=cell._tc.find(qn('a:tcPr')+'/'+qn('a:solidFill'))
+            if old==ET.tostring(color,method='c14n').decode():
+                raise ValueError('The requested cell fill is already set')
+            return dict(id=target.shape_id,why=op['why'],op=kind,old=before,new=view(target),
+                        cell=list(rc),old_fill=old,new_rgb=new)
         replace_text(cell.text_frame,op)
-    elif kind=='chart':
-        if (not target.has_chart or op['before']!=before or len(target.chart.plots)!=1 or 'categories' not in before
+    elif kind in ('chart','point'):
+        from chart_patch import point,patch_values,validate_rebuild
+        if (not target.has_chart or (kind=='chart' and op['before']!=before) or len(target.chart.plots)!=1 or 'categories' not in before
                 or (before.get('data_labels') or {}).get('manual')):
             raise ValueError('Chart mismatch or unsupported combination chart')
-        c=op['after']
+        c=point(before,op) if kind=='point' else op['after']
         if not isinstance(c,dict) or not {'categories','series'}<=set(c) or set(c)-{'categories','series','formats'}:
             raise ValueError('Data replacement only. Use categories, series and optional formats.')
         if 'line_display' in before:
@@ -178,8 +199,15 @@ def patch_slide(sl,op):
                 list(map(str,c['categories']))!=list(map(str,before['categories']))):
             raise ValueError('Review point overrides before changing categories')
         data=data_for(c,before['series'])
+        names=[s['name'] for s in before['series']]
+        ordinary=(list(c['categories'])==list(before['categories']) and list(c['series'])==names and
+                  all(c.get('formats',{}).get(s['name'],s['number_format'])==s['number_format'] for s in before['series']))
+        if not ordinary:validate_rebuild(target.chart_part)
         ensure_private(sl,target)
-        target.chart.replace_data(data)
+        if ordinary:
+            ledger=patch_values(target.chart_part,before,c)
+        else:
+            target.chart.replace_data(data)
         preserved={k:before[k] for k in ('data_labels','kind','blanks','line_display','plot_markers',
                    'legend','legend_position','legend_position_mode','legend_inside','tick_format','tick_format_linked') if k in before}
         compare_native(dict(c,**preserved),view(target))
@@ -223,7 +251,9 @@ def patch_slide(sl,op):
         target.left,target.top=x+(w-target.width)//2,y+(h-target.height)//2
     else:
         raise ValueError('Unknown operation')
-    return dict(id=target.shape_id,why=op['why'],op=kind,old=before,new=view(target))
+    row=dict(id=target.shape_id,why=op['why'],op=kind,old=before,new=view(target))
+    if ledger:row['workbook']=ledger
+    return row
 
 def protected(src):
     with zipfile.ZipFile(src) as z:
@@ -396,6 +426,11 @@ def revise(planfile,output,skip=False):
         page_slide[item['page']]=str(sl.part.partname).lstrip('/')
         page_notes[item['page']]=str(sl.notes_slide.part.partname).lstrip('/') if sl.has_notes_slide else None
         last={op['id']:op for op in item['edits']}
+        for edit in item['edits']:
+            if edit['op']=='cell_fill':
+                shape=next(s for s in walk(sl.shapes) if s.shape_id==edit['id'])
+                if str(shape.table.cell(*edit['cell']).fill.fore_color.rgb)!=edit['new_rgb']:
+                    raise ValueError('Approved cell fill changed during save')
         for shape in walk(sl.shapes):
             op=last.get(shape.shape_id)
             if op and op['new']!=view(shape):

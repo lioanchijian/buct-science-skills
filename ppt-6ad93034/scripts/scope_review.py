@@ -2,7 +2,7 @@
 from collections import Counter,defaultdict
 from pathlib import Path
 import hashlib,re,shutil
-from claim_check import display_text,numbers,locations,normalized
+from claim_check import display_text,numbers,locations,normalized,observations,quantity
 from deck import Presentation,slideinfo,digest,render
 
 
@@ -51,6 +51,14 @@ def original_render(ref,folder,old,source_hash,office):
 
 def keys(text):
     return Counter(k for k,_ in numbers(text))
+
+
+def measures(text):
+    # Only explicit, dimension-preserving metric conversions. Skip dates and source locators.
+    for key,raw,unit in observations(text):
+        if not unit:continue
+        q=quantity(key,unit)
+        if q is not None:yield q,key,raw,unit
 
 
 def address(loc):
@@ -105,6 +113,7 @@ def classify(original,pages,touched,plan=None):
     old=Presentation(original)
     missing=defaultdict(list)
     inventory=[]
+    removed_units=defaultdict(list)
     order=(plan or {}).get('page_order',list(range(1,len(pages)+1)))
     for i,pg in enumerate(pages,1):
         before=dict(slideinfo(old.slides[i-1]),claim='',sources=pg['sources'])
@@ -113,16 +122,43 @@ def classify(original,pages,touched,plan=None):
         inventory.append((prev,current,labels))
         if i not in touched:continue
         for loc,text in prev.items():
-            if loc in ('notes','claim'):continue
-            for key in keys(text)-keys(current.get(loc,'')):
-                missing[key].append(dict(page=order.index(i)+1,original_page=i,**address(loc)))
+            if loc=='claim':continue
+            now=current.get(loc,'')
+            if now==text:continue
+            origin=dict(page=order.index(i)+1,original_page=i,**address(loc))
+            for key in keys(text)-keys(now):
+                missing[key].append(origin)
+            still=Counter(q for q,*_ in measures(now))
+            for q,key,raw,unit in measures(text):
+                if still[q]:
+                    still[q]-=1
+                else:removed_units[q].append((key,dict(origin,literal=raw,unit=unit)))
     count=0
     for i,pg in enumerate(pages,1):
         prev,current,labels=inventory[i-1]
         bykey={next(numbers(n['literal']))[0]:n for n in pg['number_review']}
         hits=[]
+        positions=defaultdict(list)
+        aliases=defaultdict(list)
+        for where,text in current.items():
+            for key in keys(text):positions[key].append(where)
+            for q,key,raw,unit in measures(text):
+                if q not in removed_units:continue
+                prior=[v for token,v in removed_units[q] if token!=key]
+                if prior:aliases[key,raw,unit].append((where,prior))
+        for (key,raw,unit),matches in aliases.items():
+            origins=[]
+            for _,prior in matches:
+                for entry in prior:
+                    if entry not in origins:origins.append(entry)
+            hits.append(dict(literal=raw,unit=unit,remaining=list(dict.fromkeys(w for w,_ in matches)),
+                             removed_from=origins,reason='same physical quantity in another unit; verify scope',
+                             original_page=i,page=order.index(i)+1))
+            if key in bykey:
+                bykey[key]['also_removed_by_edit']=True
+                if bykey[key]['state']=='quote_token':bykey[key]['state']='check_context'
         for key,origins in missing.items():
-            seen=[where for where,text in current.items() if keys(text)[key]]
+            seen=positions.get(key,[])
             if not seen:continue
             n=bykey.get(key)
             literal=n['literal'] if n else str(key[1])
@@ -149,7 +185,7 @@ def classify(original,pages,touched,plan=None):
                         op_id=origin['object_path'][-1] if origin['object_path'] else None
                         ops=plan['pages'][j-1].get('ops',[])
                         ops=[op for op in ops if op.get('id')==op_id and op.get('why') and
-                             (op['op']=='chart' and origin['series_point'] or
+                             (op['op'] in ('chart','point') and origin['series_point'] or
                               op['op']=='cell' and op.get('cell')==origin['cell'])]
                         new=list(keys(b.get(src,''))-keys(a[src]))
                         other_group=pos.get(src,('',))[0]

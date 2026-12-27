@@ -142,7 +142,7 @@ def chart(cleaned, analysis, c, out):
     if c.get("kind") in charts.SIMPLE:
         charts.review_svg(out/"figure.svg",load(out/"marks.json"))
     else:
-        review(out/"figure.svg",load(out/"marks.json"))
+        review(out/"figure.svg",load(out/"marks.json"),c)
     summary=load(analysis / "summary.json")
     if len(marks)!=len(summary): raise ValueError("summary/figure group count")
     for item, row in zip(marks, summary):
@@ -223,7 +223,11 @@ def report_data(raw, cleaned, analysis, fig, c):
                                                  "sql_count_mean_range_variance", "figure_summary",
                                                  "group_count"]),
         )
-    from reporting import report as compose
+    from reporting import report as compose,unit_review
+    if 'welch' in c:
+        evidence['unit_review']=unit_review(c,load(cleaned/'decisions.json'),summaries)
+        evidence['validation']['checks'].append('independent_unit_keys')
+        evidence['validation']['passed']=evidence['unit_review']['passed']
     sql = load(analysis / "sql_review.json")
     evidence['sql_check'] = {'passed': sql['variance_check']=='passed'}
     return compose(c, evidence, text, (fig / 'caption.txt').read_text(encoding='utf8'), fmt)

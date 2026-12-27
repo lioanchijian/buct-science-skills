@@ -9,8 +9,27 @@ def need(condition,why):
 
 def design_guard(job,cfg):
     """Stop unsupported design requests before fitting a different model."""
+    if 'correction' in job:
+        need(job['correction']==cfg.get('correction','holm'),
+             'Set correction once at plan level. Per-job correction cannot override the hypothesis family.')
     if job.get('test')=='describe':return
+    paired_test=job.get('test') in ('paired','paired_rank','paired_auto')
+    pair=job.get('pair')
+    if paired_test or pair:
+        need(paired_test and isinstance(pair,str) and pair.strip() and pair in cfg.get('fields',{}),
+             'paired design needs a declared pair ID and a paired test')
+        need(pair not in (job.get('group'),job.get('y'),job.get('x')),
+             'pair ID must be distinct from the exposure and measured outcome')
     for where in (cfg,job):
+        if 'paired' in where:
+            need(type(where['paired']) is bool and where['paired']==paired_test,
+                 'paired flag conflicts with the design. Specify pair and a compatible test before analysis.')
+        for key in ('pair_id','paired_id','matched_id'):
+            if key in where:
+                need(paired_test and where[key]==pair,
+                     'pair identifier conflicts with the design. Use the documented pair field.')
+        if where is cfg and 'pair' in cfg:
+            need(paired_test and cfg['pair']==pair,'specify the same pair ID in each paired job')
         disallowed=('weights','weight','sample_weight','cluster','clusters','cluster_id','strata',
                     'stratify','random_effects','repeated_measures','offset','interaction','interactions',
                     'blocks','link','family','cov_type','covariance','time_series','random_intercept')
@@ -36,7 +55,22 @@ def design_guard(job,cfg):
 def check_units(parts,job,cfg,report):
     """Use included observations only. A unique key is necessary, not proof of independence."""
     key=job.get('unit_id',cfg.get('unit_id'))
-    if not key or job.get('test')=='describe':return
+    if job.get('test')=='describe':return
+    if not key:
+        # A record key is not necessarily a subject identifier. Check only its
+        # uniqueness, never silently choose an independent unit for inference.
+        cols=cfg.get('key',[])
+        if cols:
+            seen={}
+            for part in parts:
+                for r in part:
+                    identity=tuple(r.get(k) for k in cols)
+                    need(all(v is not None and str(v).strip() for v in identity),'incomplete record key')
+                    previous=seen.setdefault(identity,r['_record'])
+                    need(previous==r['_record'],'repeated record key at rows '+str(previous)+' and '+str(r['_record'])+
+                         '. Check duplicates, specify unit_id, or model paired or clustered data.')
+            report['record_key_check']=dict(fields=list(cols),distinct=len(seen))
+        return
     ids=[[r.get(key) for r in p] for p in parts]
     need(all(k is not None and str(k).strip() for row in ids for k in row),'missing independent unit identifier')
     if job.get('pair'):
@@ -317,6 +351,35 @@ def groups(xs,names,mode,a,b,rng,correction='holm'):
     r['pairwise']=pairs
     return r
 
+def signed_probability(d):
+    """Two-sided conditional sign flips of nonzero differences, with midranks for ties."""
+    ranks=np.rint(2*s.rankdata(np.abs(d))).astype(np.int64)
+    n=len(ranks)
+    total=n*(n+1)
+    plus=int(ranks[d>0].sum())
+    low=min(plus,total-plus)
+    tied=n-len(set(ranks))
+    if n<=64:
+        # Integer DP counts subsets at or below the observed smaller rank sum.
+        # Its mirror in the upper tail is disjoint except at the centre.
+        ways=[1]+[0]*low
+        for score in ranks.tolist():
+            for k in range(low,score-1,-1):
+                ways[k]+=ways[k-score]
+        prob=min(1.,(2*sum(ways))/(1<<n))
+        method='exact_signed_ranks'
+    elif tied==n-1:
+        prob=s.binomtest(int((d>0).sum()),n,.5).pvalue
+        method='exact_equal_ranks'
+    else:
+        # Conditional variance of the signed sum includes the tied midranks.
+        z=abs(2*plus-total)/float(np.linalg.norm(ranks.astype(float)))
+        prob=math.erfc(z/math.sqrt(2))
+        method='normal_tie_corrected'
+    return low/2,float(prob),dict(method=method,nonzero=n,tied_excess=tied,
+                                  zero_method='wilcox',alternative='two-sided',continuity=False)
+
+
 def paired(x,y,a,b,rng,mode='t'):
     d=np.asarray(x,dtype=float)-np.asarray(y,dtype=float)
     n=len(d)
@@ -331,22 +394,18 @@ def paired(x,y,a,b,rng,mode='t'):
     if mode=='rank':
         nz=d[d!=0]
         need(len(nz)>=1,'all paired differences are zero')
-        if np.ptp(np.abs(nz))==0:
-            # Equal absolute ranks reduce to a binomial sign-flip test.
-            wstat=min((nz>0).sum(),(nz<0).sum())*(len(nz)+1)/2
-            wp=s.binomtest(int((nz>0).sum()),len(nz),.5).pvalue
-        else:wstat,wp=s.wilcoxon(nz,zero_method='wilcox',alternative='two-sided',mode='auto')
+        wstat,wp,method=signed_probability(nz)
         pos=int((nz>0).sum());neg=int((nz<0).sum())
         m=pos+neg
         sign=s.binomtest(pos,m,0.5,alternative='two-sided').pvalue
         result=dict(test='Wilcoxon signed-rank',stat=float(wstat),p=float(wp),df=None,
                     difference=describe(d,a),effect='HL_shift',
                     estimate=hl_shift(d) if n<=500 else None,ci=None,
-                    zeros_dropped=int(n-len(nz)),
+                    zeros_dropped=int(n-len(nz)),signed_rank=method,
                     sign_test=dict(positive=pos,negative=neg,proportion=pos/m,p=float(sign),n=m,
                                    zeros_dropped=int(n-len(nz)),exact_ci=sign_ci(pos,m,a)),
-                    limitation='Zero differences are dropped from both the rank test and the sign test and reported separately; HL shift and sign test are additive.')
-        if np.ptp(np.abs(nz))==0:
+                    limitation='Signed ranks assume independent pairs and symmetric differences under the null. Rank and sign tests omit zeros. The HL shift uses all pairs. Check measurement precision.')
+        if method['method']=='exact_equal_ranks':
             result['limitation']='All nonzero absolute differences tied. Exact sign-flip probability assumes independent pairs and symmetric differences under the null. Verify precision and design.'
         if n<=80:
             result['bootstrap']=boot([d],hl_shift,rng,b,a)

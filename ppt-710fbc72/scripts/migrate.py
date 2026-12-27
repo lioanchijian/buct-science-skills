@@ -56,12 +56,14 @@ def layout_map(values,count,available):
 
 def requested(case):
     if not case:return None
-    contract=read(case).get('output_contract')
-    return contract.get('layouts') if isinstance(contract,dict) else None
+    from order_check import layout_pins
+    return [dict(page=page,layout_index=k) for page,k in layout_pins(case).items()]
 
 
 def suggest(start,template,out,case=None,request=None):
+    from reading_direction import direction,requested_direction,page_direction
     before,target=Presentation(start),Presentation(template)
+    default_direction=requested_direction(case,request)
     choices=[]
     for i,l in enumerate(layouts(target)):
         writable=[s for s in l.placeholders if s.placeholder_format.type not in
@@ -70,6 +72,8 @@ def suggest(start,template,out,case=None,request=None):
         first=next((s for s in l.placeholders if s.placeholder_format.type in (PH.TITLE,PH.CENTER_TITLE)),None)
         has_title=first is not None
         choices.append(dict(layout=i,name=l.name,master=str(l.slide_master.part.partname),title_slot=has_title,title_box=box(first) if has_title else None,
+                            title_direction=direction(first) if has_title else None,
+                            directions={s.placeholder_format.idx:direction(s) for s in boxes},
                             roles={s.placeholder_format.idx:str(s.placeholder_format.type).split(' ')[0] for s in boxes},
                             slots={s.placeholder_format.idx:box(s) for s in boxes}))
     forced=layout_map(requested(case),len(before.slides),len(choices))
@@ -101,6 +105,13 @@ def suggest(start,template,out,case=None,request=None):
         items=[mark(s,inventory(s),key(i,s)) for s in sl.shapes]
         content=[assignment.item(ref,s,label(s),text_of(s)) for ref,s in paths(sl.shapes,str(i))
                  if (title is None or key(i,title)!=ref) and label(s) not in ('group','other')]
+        wanted=page_direction(default_direction,request['pages'][i-1] if request else {})
+        title_axis=wanted or (direction(title) if title is not None and i not in forced else None)
+        leaves=dict(paths(sl.shapes,str(i)))
+        for spec in content:
+            if spec['role']=='text':
+                obj=leaves[spec['ref']]
+                spec['direction']=wanted or (direction(obj) if i not in forced else None)
         if request:
             for spec in content:
                 block=limits.get(spec['ref'],{})
@@ -110,7 +121,7 @@ def suggest(start,template,out,case=None,request=None):
                 if 'pt' in block:spec['min_pt']=block['pt']
         native_only=[ref for ref,s in paths(sl.shapes,str(i)) if label(s)=='other']
         def ranked(l):
-            option=assignment.rank(l,content,target.slide_width.pt,target.slide_height.pt,title is not None)
+            option=assignment.rank(dict(l,expected_title_direction=title_axis),content,target.slide_width.pt,target.slide_height.pt,title is not None)
             option['native_review']=native_only
             return option
         options=[ranked(choices[forced[i]])] if i in forced else sorted(map(ranked,choices),key=assignment.order)[:3]

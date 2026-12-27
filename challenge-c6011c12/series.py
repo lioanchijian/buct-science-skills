@@ -389,7 +389,78 @@ def authorized_delta(original,actual,mask_path,width):
             'change outside authorized mask')
     return dict(mask_sha256=sha(mask_path.read_bytes()),outside_pixels=0)
 
-def relation_proof(root,instances,relations):
+def arrow_profile(root,canvas,difference,ends):
+    """Project the visible marker delta onto the last transformed segment, in viewBox units."""
+    x0,y0,w,h=canvas
+    iw,ih=difference.size
+    sx,sy=iw/w,ih/h
+    aspect=root.get('preserveAspectRatio','xMidYMid meet').strip().split()
+    dx=dy=0
+    if aspect and aspect[0]!='none':
+        require(re.fullmatch(r'x(Min|Mid|Max)Y(Min|Mid|Max)',aspect[0]),'review arrow viewport')
+        sx=sy=(max if 'slice' in aspect else min)(sx,sy)
+        align={'Min':0,'Mid':.5,'Max':1}
+        dx=(iw-sx*w)*align[aspect[0][1:4]]
+        dy=(ih-sy*h)*align[aspect[0][-3:]]
+    (ax,ay),(ex,ey)=ends[-2:]
+    length=math.hypot(ex-ax,ey-ay)
+    require(length>0,'zero arrow end segment')
+    ux,uy=(ex-ax)/length,(ey-ay)/length
+    area=difference.getbbox()
+    require(area and area[0]>0 and area[1]>0 and area[2]<iw and area[3]<ih,'arrow tip clipped or invisible')
+    x,y,r,b=area
+    require((r-x)*(b-y)<=1000000,'review oversized arrow marker')
+    mask=difference.load()
+    points=[]
+    for py in range(y,b):
+        for px in range(x,r):
+            if not mask[px,py]:continue
+            a=(px+.5-dx)/sx+x0-ex
+            c=(py+.5-dy)/sy+y0-ey
+            points.append((a*ux+c*uy,-a*uy+c*ux))
+    left=min(a for a,c in points);right=max(a for a,c in points)
+    low=min(c for a,c in points);high=max(c for a,c in points)
+    span=right-left;depth=high-low;pixel=max(1/sx,1/sy)
+    require(min(span,depth)>=4*pixel and .16<depth/span<5.5,'review unresolved arrow silhouette')
+    require(-.36*span-pixel<right<1.35*span+pixel and
+            low<-.21*depth and high>.21*depth,'arrow head not centered on its endpoint')
+    # The shaft can hide the middle of a filled tip, so use strip extents, not fill area.
+    strips=[[]for _ in range(5)]
+    for a,c in points:strips[min(4,int(5*(a-left)/span))].append(c)
+    require(all(strips),'review disconnected arrow head')
+    widths=[max(s)-min(s)+pixel for s in strips]
+    nose=(min(strips[-1])+max(strips[-1]))/2
+    require(widths[0]>=.80*max(widths) and widths[-1]<.62*widths[0] and
+            widths[3]<.82*widths[0] and abs(nose)<.20*depth+pixel and
+            min(strips[0])<-.19*depth and max(strips[0])>.19*depth,
+            'visible arrow head lacks two rear wings tapering toward the destination')
+    return dict(strip_widths=[round(v,4) for v in widths],nose_offset=round(nose,4),
+                length=round(span,4),visible_width=round(depth,4))
+
+
+def relation_proof(root,instances,relations,width=1000):
+    if not relations:return []
+    import cairosvg,io
+    from PIL import Image,ImageChops
+    def render():
+        with Image.open(io.BytesIO(cairosvg.svg2png(bytestring=ET.tostring(root),output_width=width))) as im:
+            layer=im.convert('RGBA')
+            paper=Image.new('RGB',im.size,'white')
+            paper.paste(layer,mask=layer.getchannel('A'))
+            return paper
+    def mask(a,b):
+        bands=ImageChops.difference(a,b).split()
+        return ImageChops.lighter(bands[0],ImageChops.lighter(*bands[1:])).point(lambda x:255 if x>=12 else 0)
+    full=render()
+    if root.get('viewBox'):
+        x0,y0,w,h=coordinates(root.get('viewBox'))
+    else:
+        x0=y0=0
+        w,h=[float(root.get(k,'0').replace('px','')) for k in ('width','height')]
+    def gap(p,rect):
+        l,t,r,b=rect
+        return math.hypot(max(l-p[0],0,p[0]-r),max(t-p[1],0,p[1]-b))
+
     byid={v.get('id'):v for v in root.iter() if v.get('id')}
     bounds={r['slot']:r['canvas_bounds'] for r in instances}
     parents={v:k for k in root.iter() for v in k}
@@ -412,16 +483,53 @@ def relation_proof(root,instances,relations):
                     require(len(nums)%2==0,'arrow coordinates')
                     ends+=list(zip(nums[::2],nums[1::2]))
                 else:
-                    x,y=ends[-1]
-                    ends.append((nums[-1],y) if op=='H' else (x,nums[-1]))
+                    for coord in nums:
+                        x,y=ends[-1]
+                        ends.append((coord,y) if op=='H' else (x,coord))
+        original=edge
         while edge is not None:
+            require(edge is root or edge.tag!=tag('svg'),'review nested arrow viewport')
+            require('transform:' not in edge.get('style','').replace(' ','').lower(),'review CSS arrow transform')
             ends=transformed(ends,edge.get('transform',''))
             edge=parents.get(edge)
         a,b=[center(bounds[link[k]]) for k in ('from','to')]
         start,end=ends[0],ends[-1]
-        require(math.dist(start,a)<math.dist(start,b) and math.dist(end,b)<math.dist(end,a)
+        # A label can push the tail beyond the centre bisector. Check
+        # orientation, tip ownership and BOTH distances to actual slot edges.
+        require(sum((end[k]-start[k])*(b[k]-a[k]) for k in range(2))>0
+                and math.dist(end,b)<math.dist(end,a)
                 and sum((end[k]-ends[-2][k])*(b[k]-a[k]) for k in range(2))>0,'arrow direction differs from declared endpoints')
-        results.append(dict(link,start=start,end=end))
+        require(all(x0<=x<=x0+w and y0<=y<=y0+h for x,y in ends),'arrow outside canvas '+link['edge'])
+        distances=[]
+        for pos,key in [(start,'from'),(end,'to')]:
+            box=bounds[link[key]]
+            distance=gap(pos,box)
+            # Permit ordinary whitespace around an icon. Longer leaders need a documented tolerance.
+            limit=link.get('max_gap',0.65*min(box[2]-box[0],box[3]-box[1]))
+            require(type(limit) in (float,int) and math.isfinite(limit) and limit>=0,'invalid max_gap')
+            require(distance<=limit+1e-6,'arrow detached from '+link[key])
+            distances.append(round(distance,5))
+        # Sample the actual composite, first without the tip, then without the edge.
+        # Never write a diagnostic mutation to the returned SVG.
+        parent=parents[original]
+        index=list(parent).index(original)
+        attrib=dict(original.attrib)
+        try:
+            original.set('marker-end','none')
+            line_only=render()
+            parent.remove(original)
+            absent=render()
+        finally:
+            original.attrib.clear()
+            original.attrib.update(attrib)
+            if original not in list(parent):parent.insert(index,original)
+        shaft=mask(line_only,absent).histogram()[255]
+        visible=mask(full,line_only)
+        tip=visible.histogram()[255]
+        require(shaft>1 and tip>1,'invisible arrow shaft or tip '+link['edge'])
+        profile=arrow_profile(root,(x0,y0,w,h),visible,ends)
+        results.append(dict(link,start=start,end=end,endpoint_gaps=distances,shaft_pixels=shaft,tip_pixels=tip,
+                            tip_profile=profile))
     return results
 
 def locate(primary,rel,alternates=()):
@@ -540,7 +648,7 @@ def build(planfile,out):
             require(record['visibility']['status']=='visible','unverified visibility: install CairoSVG and Pillow')
             if fig.get('authorized_mask'):
                 record['authorization']=authorized_delta(b,data,locate(base,fig['authorized_mask']),width)
-            record['relations']=relation_proof(actual,records,fig.get('relations',[]))
+            record['relations']=relation_proof(actual,records,fig.get('relations',[]),width)
             record['relation_status']='declared links checked' if record['relations'] else 'no explicit relation reference'
             audit.append(record)
         save(tmp/'audit.json',audit)

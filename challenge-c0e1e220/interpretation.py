@@ -40,9 +40,11 @@ def contrast(z,level,response='',slope_unit=''):
     point=z['estimate']
     note=f"- {effect} 为 {fmt(point)}"
     if effect=='adjusted_slope':note+=' '+slope_unit
-    elif 'mean_diff' in effect:note+=' '+response
-    if len(order)==2 and 'mean_diff' in effect:
+    elif ('mean_diff' in effect or effect=='HL_shift') and point is not None:note+=' '+response
+    if len(order)==2 and ('mean_diff' in effect or effect=='HL_shift'):
         note+=f"，方向为 {order[0]} 减 {order[1]}"
+    if effect=='HL_shift' and point is None:
+        note+='。超过 500 对时不计算成对差值均值的中位数'
     if effect=='Cliff_delta':
         note+="，按前组高于后组的概率减去前组低于后组的概率解释"
     if z.get('ci') is not None:
@@ -81,6 +83,14 @@ def contrast(z,level,response='',slope_unit=''):
         o=z['OLS']
         lines.append(f"- 含截距线性拟合。斜率 {fmt(o['slope'])} {slope_unit}，{level} 区间 {fmt(o['slope_ci'])}，"
                      f"截距 {fmt(o['intercept'])}，R² {fmt(o['R2'])}，残差均方根 {fmt(o['residual_rms'])}。")
+    if z.get('signed_rank'):
+        method=z['signed_rank']
+        rule={'exact_signed_ranks':'按实际平均秩计算双侧精确符号翻转概率',
+              'exact_equal_ranks':'并列绝对差值等秩，按二项分布计算双侧精确概率',
+              'normal_tie_corrected':'按实际平均秩方差作双侧正态近似，未做连续性校正'}[method['method']]
+        lines.append(f"- 符号秩检验纳入 {method['nonzero']} 对非零差值，{rule}。需确认各对独立且零假设下差值分布对称。")
+        if z.get('estimate') is not None:
+            lines.append("- Hodges–Lehmann 位置估计使用全部配对差值，包含零差值。")
     if z.get('sign_test') and z['sign_test'].get('p') is not None:
         st=z['sign_test']
         lines.append(f"- 非零差值符号检验：正 {st['positive']}、负 {st['negative']}，双侧精确 p {prob(st['p'])}，"
@@ -122,6 +132,9 @@ def write_report(folder):
         predictor=defs.get(spec.get("x"),{}).get("unit","")
         slope_unit=(response+'/'+('('+predictor+')' if '/' in predictor else predictor)) if response and predictor else ''
         lines+=["",f"## 分析 {j['index']} · {j.get('unit',spec.get('y','待核字段'))}",""]
+        if j.get("record_key_check"):
+            ck=j['record_key_check']
+            lines+=[f"记录键 {', '.join(ck['fields'])} 在纳入的 {ck['distinct']} 行中唯一。尚未单独声明实验单位，须结合设计核对独立性。"]
         if j.get("unit_check"):
             c=j["unit_check"]
             lines+=[f"按 {c['field']} 核对了 {c['n']} 个"+('配对单位。' if c['paired'] else '不同观测单位。')+"编号唯一不能证明独立性。"]

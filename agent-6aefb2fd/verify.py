@@ -106,6 +106,8 @@ def independent_selection(snapshot,config):
         prior.add(signature)
         group=text('group','All')
         ident=text('id',str(i))
+        codes=config.get('missing',{})
+        if group.strip() in codes.get('group',[]) or ident.strip() in codes.get('id',[]):continue
         if not group.strip() or not ident.strip() or (repeated and config.get('dedup_exact')):continue
         row=dict(index=i,id=ident,group=group)
         for k in (['x','y'] if config.get('x') else ['y']):
@@ -279,7 +281,7 @@ def check_plot(root, config, summary, keep):
     else:
         if marks.get("palette")!=charts.check_palette([s["color"] for s in marks["series"]]):
             raise ValueError("palette audit mismatch")
-        review(root / "04_plot/figure.svg", marks)
+        review(root / "04_plot/figure.svg", marks,config)
 
 
 def check_report(root, summary, keep, flow, profile):
@@ -293,7 +295,11 @@ def check_report(root, summary, keep, flow, profile):
         p=root/name
         if ev.get(key)!=(load(p) if p.is_file() else None):
             raise ValueError('evidence mismatch: '+key)
-    if not ev.get("validation", {}).get("passed"):
+    review=ev.get('unit_review')
+    withheld=review is not None and not review.get('passed')
+    if withheld and ('welch' in ev or 'bound_fields' in ev or ev['validation']['passed']):
+        raise ValueError('inference exposed for unresolved units')
+    if not withheld and not ev.get("validation", {}).get("passed"):
         raise ValueError("validation block not passed")
     text = (root / "05_report/report.md").read_text(encoding="utf8")
     def fmt(v):return 'NA' if v is None else format(v,'.8g')
@@ -308,7 +314,7 @@ def check_report(root, summary, keep, flow, profile):
         expected='- '+str(row['group'])+' — '+', '.join(k+'='+fmt(v) for k,v in row.items() if k!='group')
         if text.splitlines().count(expected)!=1:
             raise ValueError("report differs for group " + str(row["group"]))
-    if 'welch' in cfg:
+    if 'welch' in cfg and not withheld:
         from scipy.stats import ttest_ind
         points=load(root/'02_clean/included.json')
         samples=[[v['y'] for v in points if v['group']==name] for name in cfg['welch']['order']]
@@ -339,6 +345,8 @@ def check_report(root, summary, keep, flow, profile):
     for rel in expected_ev['files']:
         if not (root / rel).is_file():
             raise ValueError('evidence references missing file '+rel)
+    if withheld:
+        raise ValueError('Independent Welch withheld: check repeated or missing experimental units, design and group variability. See 05_report/evidence.json unit_review. Descriptive outputs retained.')
     return ev
 
 
